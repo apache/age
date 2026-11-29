@@ -805,20 +805,125 @@ SELECT * FROM cypher('cypher_match', $$
     ORDER BY n, p, m, q
  $$) AS (n agtype, r agtype, p agtype, m agtype, s agtype, q agtype);
 
--- Tests to catch match following optional match logic
--- this syntax is invalid in cypher
-SELECT * FROM cypher('cypher_match', $$
-	OPTIONAL MATCH (n)
-    MATCH (m)
-    RETURN n,m
- $$) AS (n agtype, m agtype);
+--
+-- Issue 2622: MATCH directly after OPTIONAL MATCH
+--
+-- openCypher allows the reading-clause orders MATCH -> MATCH,
+-- OPTIONAL MATCH -> OPTIONAL MATCH, OPTIONAL MATCH -> WITH -> MATCH,
+-- and OPTIONAL MATCH -> MATCH. The last one used to be rejected with
+-- "MATCH cannot follow OPTIONAL MATCH". A following MATCH is an inner
+-- join against the OPTIONAL MATCH result, including the null-extended
+-- rows of a preceding left join.
+--
+SELECT create_graph('issue_2622');
 
-SELECT * FROM cypher('cypher_match', $$
-	MATCH (n)
-	OPTIONAL MATCH (m)
-    MATCH (o)
-    RETURN n,m
- $$) AS (n agtype, m agtype);
+-- Empty graph: every order returns count 0.
+SELECT * FROM cypher('issue_2622', $$
+    OPTIONAL MATCH (n) MATCH (m) RETURN count(m)
+$$) AS (c agtype);
+
+SELECT * FROM cypher('issue_2622', $$
+    OPTIONAL MATCH (n) OPTIONAL MATCH (m) RETURN count(m)
+$$) AS (c agtype);
+
+SELECT * FROM cypher('issue_2622', $$
+    MATCH (n) MATCH (m) RETURN count(m)
+$$) AS (c agtype);
+
+SELECT * FROM cypher('issue_2622', $$
+    OPTIONAL MATCH (n) WITH n MATCH (m) RETURN count(m)
+$$) AS (c agtype);
+
+-- Non-empty: 2 vertices, 1 edge. The rt3 path matches once.
+SELECT * FROM cypher('issue_2622', $$
+    CREATE (:src {name: 'n1'})-[:rt3]->(:dst {name: 'n2'})
+$$) AS (a agtype);
+
+-- Reported form: OPTIONAL MATCH directly followed by MATCH.
+SELECT * FROM cypher('issue_2622', $$
+    OPTIONAL MATCH (n1)-[:rt3]->(n2)
+    MATCH (n1)-[:rt3]->(n2)
+    RETURN count(n2)
+$$) AS (c agtype);
+
+-- Minimal reproduction. Two vertices, so the cross product counts 4.
+SELECT * FROM cypher('issue_2622', $$
+    OPTIONAL MATCH (n) MATCH (m) RETURN count(m)
+$$) AS (c agtype);
+
+-- Sibling: OPTIONAL MATCH -> OPTIONAL MATCH
+SELECT * FROM cypher('issue_2622', $$
+    OPTIONAL MATCH (n1)-[:rt3]->(n2)
+    OPTIONAL MATCH (n1)-[:rt3]->(n2)
+    RETURN count(n2)
+$$) AS (c agtype);
+
+-- Sibling: MATCH -> MATCH
+SELECT * FROM cypher('issue_2622', $$
+    MATCH (n1)-[:rt3]->(n2)
+    MATCH (n1)-[:rt3]->(n2)
+    RETURN count(n2)
+$$) AS (c agtype);
+
+-- Sibling: OPTIONAL MATCH -> WITH -> MATCH
+SELECT * FROM cypher('issue_2622', $$
+    OPTIONAL MATCH (n1)-[:rt3]->(n2)
+    WITH n1, n2
+    MATCH (n1)-[:rt3]->(n2)
+    RETURN count(n2)
+$$) AS (c agtype);
+
+-- The optional pattern misses. Each outer vertex is kept, null-extended,
+-- then cross-joined with the following independent MATCH: 2 x 2 = 4.
+-- The WITH form must agree.
+SELECT * FROM cypher('issue_2622', $$
+    MATCH (a)
+    OPTIONAL MATCH (a)-[:missing]->(b)
+    MATCH (c)
+    RETURN count(c)
+$$) AS (c agtype);
+
+SELECT * FROM cypher('issue_2622', $$
+    MATCH (a)
+    OPTIONAL MATCH (a)-[:missing]->(b)
+    WITH a, b
+    MATCH (c)
+    RETURN count(c)
+$$) AS (c agtype);
+
+-- A following MATCH that needs the optional binding drops the
+-- null-extended rows. There is no :missing edge, so the count is 0.
+SELECT * FROM cypher('issue_2622', $$
+    MATCH (a)
+    OPTIONAL MATCH (a)-[:missing]->(b)
+    MATCH (b)-[:rt3]->(c)
+    RETURN count(c)
+$$) AS (c agtype);
+
+-- The optional rt3 edge matches; the following MATCH keeps that row.
+SELECT * FROM cypher('issue_2622', $$
+    MATCH (a)
+    OPTIONAL MATCH (a)-[:rt3]->(b)
+    MATCH (b)
+    RETURN count(b)
+$$) AS (c agtype);
+
+-- Property constraint against the variable bound by OPTIONAL MATCH.
+SELECT * FROM cypher('issue_2622', $$
+    OPTIONAL MATCH (n)
+    MATCH (n {name: 'n1'})
+    RETURN n.name
+$$) AS (name agtype);
+
+-- Property constraint on the optional pattern, then an independent MATCH.
+-- One vertex satisfies the constraint, times two vertices: count 2.
+SELECT * FROM cypher('issue_2622', $$
+    OPTIONAL MATCH (n {name: 'n1'})
+    MATCH (m)
+    RETURN count(m)
+$$) AS (c agtype);
+
+SELECT drop_graph('issue_2622', true);
 
 --
 -- Tests retrieving Var from some parent's cpstate during transformation

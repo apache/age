@@ -4137,23 +4137,17 @@ static Query *transform_cypher_match_pattern(cypher_parsestate *cpstate,
     query = makeNode(Query);
     query->commandType = CMD_SELECT;
 
-    if(self->optional == true && clause->next)
-    {
-        cypher_clause *next = clause->next;
-
-        if (is_ag_node(next->self, cypher_match))
-        {
-            cypher_match *next_self = (cypher_match *)next->self;
-            if (!next_self->optional)
-            {
-                ereport(ERROR,
-                        (errcode(ERRCODE_SYNTAX_ERROR),
-                         errmsg("MATCH cannot follow OPTIONAL MATCH"),
-                         parser_errposition(pstate,
-                                            exprLocation((Node *) next_self))));
-            }
-        }
-    }
+    /*
+     * MATCH may follow OPTIONAL MATCH. Both are reading clauses, and
+     * openCypher chains them in one scope. The following MATCH is
+     * transformed on its own and inner-joined against this clause's
+     * result: the LATERAL LEFT JOIN built below when a previous clause
+     * exists, or this match when OPTIONAL MATCH is the first clause.
+     * Null-extended rows from that left join are kept unless the MATCH
+     * itself filters them, so a blanket rejection is not required
+     * (issue #2622). Another OPTIONAL MATCH still takes the left-join
+     * path below.
+     */
 
     /* If there is no previous clause, transform to a general MATCH clause. */
     if (self->optional == true && clause->prev != NULL)
