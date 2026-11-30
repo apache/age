@@ -1690,6 +1690,57 @@ $$) AS (name agtype, friend agtype);
 SELECT drop_graph('issue_2378', true);
 
 --
+-- Issue 2616
+--
+-- Rebinding a variable that a previous MATCH bound to zero rows (a missing
+-- relationship label compiles to a NULL entity) must not raise
+-- "argument 1 must not be null". The query matches nothing, so count is 0.
+--
+SELECT create_graph('issue_2616');
+
+-- Empty graph: chained MATCH rebinds m2 into a path.
+SELECT * FROM cypher('issue_2616', $$
+    MATCH (m1)-[:rt3]->(m2)
+    MATCH q = (m2)
+    RETURN count(q)
+$$) AS (b agtype);
+
+-- Empty graph: WITH between the two MATCHes.
+SELECT * FROM cypher('issue_2616', $$
+    MATCH (m1)-[:rt3]->(m2)
+    WITH m2
+    MATCH q = (m2)
+    RETURN count(q)
+$$) AS (b agtype);
+
+-- Empty graph: a fresh variable, rather than a rebound one, returns 0.
+SELECT * FROM cypher('issue_2616', $$
+    MATCH (m1)-[:rt3]->(m2)
+    MATCH q = (zz)
+    RETURN count(q)
+$$) AS (b agtype);
+
+-- Non-empty graph: the same rebound queries return the matched path.
+SELECT * FROM cypher('issue_2616', $$
+    CREATE (:v {id: 1})-[:rt3]->(:v {id: 2})
+$$) AS (a agtype);
+
+SELECT * FROM cypher('issue_2616', $$
+    MATCH (m1)-[:rt3]->(m2)
+    MATCH q = (m2)
+    RETURN count(q)
+$$) AS (b agtype);
+
+SELECT * FROM cypher('issue_2616', $$
+    MATCH (m1)-[:rt3]->(m2)
+    WITH m2
+    MATCH q = (m2)
+    RETURN count(q)
+$$) AS (b agtype);
+
+SELECT drop_graph('issue_2616', true);
+
+--
 -- Clean up
 --
 SELECT drop_graph('cypher_match', true);
