@@ -199,6 +199,7 @@ static Node *make_edge_expr(cypher_parsestate *cpstate,
                             ParseNamespaceItem *pnsi);
 static Node *make_qual(cypher_parsestate *cpstate,
                            transform_entity *entity, char *name);
+static bool expr_is_null_constant(Node *expr, List *rtable);
 static TargetEntry *
 transform_match_create_path_variable(cypher_parsestate *cpstate,
                                      cypher_path *path, List *entities);
@@ -6328,6 +6329,98 @@ static List *make_path_join_quals(cypher_parsestate *cpstate, List *entities)
 }
 
 /*
+ * True when expr is a NULL constant, or a Var that refers, through subquery
+ * target lists, to a NULL constant.
+ *
+ * A missing label is compiled as a NULL constant plus a false WHERE, so the
+ * MATCH yields no rows. A later clause that rebinds the variable only sees a
+ * Var. _agtype_build_path() is IMMUTABLE and errors on NULL, and subquery
+ * pull-up substitutes the constant into that call. The planner then evaluates
+ * it while folding constants, which raises "argument 1 must not be null"
+ * even though no row is produced. Callers should emit a NULL path instead.
+ */
+static bool
+expr_is_null_constant(Node *expr, List *rtable)
+{
+    int depth;
+
+    for (depth = 0; depth < 64; depth++)
+    {
+        Var *var;
+        RangeTblEntry *rte;
+        TargetEntry *te;
+        ListCell *lc;
+
+        if (expr == NULL)
+        {
+            return false;
+        }
+
+        if (IsA(expr, RelabelType))
+        {
+            expr = (Node *) ((RelabelType *) expr)->arg;
+            continue;
+        }
+
+        if (IsA(expr, Const))
+        {
+            return ((Const *) expr)->constisnull;
+        }
+
+        if (!IsA(expr, Var))
+        {
+            return false;
+        }
+
+        var = (Var *) expr;
+
+        /*
+         * Only a Var of this query's subquery RTE can be followed back to the
+         * constant produced for a missing label. Outer references and system
+         * columns are real values at execution time.
+         */
+        if (var->varlevelsup != 0 || var->varattno <= 0 || rtable == NIL)
+        {
+            return false;
+        }
+
+        if (var->varno < 1 || var->varno > (Index) list_length(rtable))
+        {
+            return false;
+        }
+
+        rte = rt_fetch(var->varno, rtable);
+
+        if (rte->rtekind != RTE_SUBQUERY || rte->subquery == NULL)
+        {
+            return false;
+        }
+
+        te = NULL;
+        foreach (lc, rte->subquery->targetList)
+        {
+            TargetEntry *candidate = (TargetEntry *) lfirst(lc);
+
+            if (!candidate->resjunk && candidate->resno == var->varattno)
+            {
+                te = candidate;
+                break;
+            }
+        }
+
+        if (te == NULL)
+        {
+            return false;
+        }
+
+        expr = (Node *) te->expr;
+        rtable = rte->subquery->rtable;
+    }
+
+    return false;
+}
+
+/*
  * Create the path variable. Takes the list of entities, extracts the variable
  * and passes as the argument list for the _agtype_build_path function.
  */
@@ -6361,11 +6454,11 @@ transform_match_create_path_variable(cypher_parsestate *cpstate,
             Node *entity_expr = (Node *)entity->expr;
 
             /*
-             * Is it a NULL constant, meaning there was an invalid label?
-             * If so, flag it for later
+             * A NULL constant means an invalid label, in this clause or in
+             * the clause that bound a rebound variable. Flag it so the path
+             * is NULL instead of a call to _agtype_build_path().
              */
-            if (IsA(entity_expr, Const) &&
-                ((Const*)(entity_expr))->constisnull)
+            if (expr_is_null_constant(entity_expr, pstate->p_rtable))
             {
                 null_path_entity = true;
             }
@@ -6386,7 +6479,8 @@ transform_match_create_path_variable(cypher_parsestate *cpstate,
     /*
      * If we have a NULL in the path, there is an invalid label, so there aren't
      * any paths to be selected - the path variable will be NULL. In this case
-     * we need to return a NULL constant instead.
+     * we need to return a NULL constant instead of calling _agtype_build_path(),
+     * which errors on NULL and can be evaluated while the plan is folded.
      */
     if (null_path_entity)
     {
