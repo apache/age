@@ -2872,6 +2872,7 @@ static List *transform_cypher_delete_item_list(cypher_parsestate *cpstate,
 
         item->var_name = var_name;
         item->entity_position = pos;
+        item->is_expression = var_name == NULL;
 
         items = lappend(items, item);
     }

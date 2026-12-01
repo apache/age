@@ -282,6 +282,11 @@ static agtype_value *extract_entity(CustomScanState *node,
                 errmsg("DELETE clause can only delete agtype")));
 
     original_entity = DATUM_GET_AGTYPE_P(scanTupleSlot->tts_values[entity_position - 1]);
+
+    if (!AGT_ROOT_IS_SCALAR(original_entity))
+        ereport(ERROR, (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+                errmsg("DELETE clause can only delete vertices and edges")));
+
     original_entity_value = get_ith_agtype_value_from_container(&original_entity->root, 0);
 
     if (original_entity_value->type != AGTV_VERTEX && original_entity_value->type != AGTV_EDGE)
@@ -461,6 +466,21 @@ static void process_delete_list(CustomScanState *node)
         resultRelInfo = create_entity_result_rel_info(estate, css->delete_data->graph_name, label_name);
         rel = resultRelInfo->ri_RelationDesc;
         relid = RelationGetRelid(rel);
+
+        /*
+         * Expressions can resolve to any label at runtime, so their DELETE
+         * privilege cannot be derived from a variable during transformation.
+         */
+        if (item->is_expression)
+        {
+            AclResult aclresult;
+
+            aclresult = pg_class_aclcheck(relid, GetUserId(), ACL_DELETE);
+            if (aclresult != ACLCHECK_OK)
+            {
+                aclcheck_error(aclresult, OBJECT_TABLE, label_name);
+            }
+        }
 
         /*
          * Setup the scan key to require the id field on-disc to match the
