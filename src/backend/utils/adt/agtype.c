@@ -3941,15 +3941,26 @@ static agtype_value *execute_array_access_operator(agtype *array,
         return NULL;
     }
 
+    /* a string index is a property access, which is invalid for a list */
+    if (array_index_value->type == AGTV_STRING)
+    {
+        ereport(ERROR,
+                (errcode(ERRCODE_DATATYPE_MISMATCH),
+                 errmsg("cannot access property \"%.*s\" on a list value",
+                        array_index_value->val.string.len,
+                        array_index_value->val.string.val)));
+    }
+
     /* index must be an integer */
     if (array_index_value->type != AGTV_INTEGER)
     {
         ereport(ERROR,
-                (errmsg("array index must resolve to an integer value")));
+                (errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+                 errmsg("array index must resolve to an integer value")));
     }
 
-    result =  execute_array_access_operator_internal(array, array_value,
-                                                     array_index_value->val.int_value);
+    result = execute_array_access_operator_internal(array, array_value,
+                                                    array_index_value->val.int_value);
 
     pfree_agtype_value(array_index_value);
     return result;
@@ -4012,7 +4023,9 @@ static agtype_value *execute_array_access_operator_internal(agtype *array,
     /* otherwise, we don't know how to process it */
     else
     {
-        ereport(ERROR, (errmsg("unknown array_value type")));
+        ereport(ERROR,
+                (errcode(ERRCODE_INTERNAL_ERROR),
+                 errmsg("unknown array_value type")));
     }
 
     return array_element_value;
