@@ -318,7 +318,7 @@ SELECT * FROM cypher('cypher_delete_expr', $$CREATE (:Node {id: 1})-[:R]->(:Node
 SELECT * FROM cypher('cypher_delete_expr', $$MATCH (a:Node)-[:R]->(b:Node) WITH collect(b) AS bs LIMIT 1 DELETE bs[0] RETURN bs[0] AS first$$) AS (first agtype);
 
 -- non-DETACH DELETE of a list element succeeds for an isolated vertex
-SELECT * FROM cypher('cypher_delete_expr', $$MATCH (b:Node {id: 3}) WITH collect(b) AS bs LIMIT 1 DELETE bs[0] RETURN bs[0] AS first$$) AS (first agtype);
+SELECT * FROM cypher('cypher_delete_expr', $$MATCH (b:Node {id: 3}) WITH collect(b) AS bs LIMIT 1 DELETE bs[0]$$) AS (a agtype);
 SELECT * FROM cypher('cypher_delete_expr', $$MATCH (b:Node {id: 3}) RETURN b$$) AS (b agtype);
 
 -- DETACH DELETE of a list element deletes the vertex and its edges

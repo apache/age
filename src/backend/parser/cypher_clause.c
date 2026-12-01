@@ -2791,8 +2791,9 @@ static Query *transform_cypher_reduce(cypher_parsestate *cpstate,
 }
 
 /*
- * Iterate through the list of items to delete and extract the variable name.
- * Then find the resno that the variable name belongs to.
+ * Iterate through the list of items to delete. Variables use their existing
+ * target entries; other expressions are added to the target list so the
+ * executor can read their results.
  */
 static List *transform_cypher_delete_item_list(cypher_parsestate *cpstate,
                                                List *delete_item_list,
@@ -2810,6 +2811,8 @@ static List *transform_cypher_delete_item_list(cypher_parsestate *cpstate,
         char *var_name = NULL;
 
         cypher_delete_item *item = make_ag_node(cypher_delete_item);
+
+        item->is_vle = false;
 
         if (IsA(expr, ColumnRef))
         {
@@ -2830,6 +2833,7 @@ static List *transform_cypher_delete_item_list(cypher_parsestate *cpstate,
         if (var_name != NULL)
         {
             ColumnRef *col = (ColumnRef *)expr;
+            transform_entity *entity;
 
             resno = get_target_entry_resno(query->targetList, var_name);
             if (resno == -1)
@@ -2845,6 +2849,9 @@ static List *transform_cypher_delete_item_list(cypher_parsestate *cpstate,
             add_entity_permissions(cpstate, var_name, ACL_DELETE);
 
             add_volatile_wrapper_to_target_entry(query->targetList, resno);
+
+            entity = find_variable(cpstate, var_name);
+            item->is_vle = entity != NULL && entity->type == ENT_VLE_EDGE;
         }
         else
         {

@@ -43,7 +43,8 @@ static void process_delete_list(CustomScanState *node);
 static void check_for_connected_edges(CustomScanState *node);
 static agtype_value *extract_entity(CustomScanState *node,
                                     TupleTableSlot *scanTupleSlot,
-                                    int entity_position);
+                                    int entity_position,
+                                    bool allow_composite);
 static void delete_entity(EState *estate, ResultRelInfo *resultRelInfo,
                           HeapTuple tuple);
 
@@ -268,7 +269,8 @@ Node *create_cypher_delete_plan_state(CustomScan *cscan)
  */
 static agtype_value *extract_entity(CustomScanState *node,
                                     TupleTableSlot *scanTupleSlot,
-                                    int entity_position)
+                                    int entity_position,
+                                    bool allow_composite)
 {
     agtype_value *original_entity_value;
     agtype *original_entity;
@@ -283,13 +285,14 @@ static agtype_value *extract_entity(CustomScanState *node,
 
     original_entity = DATUM_GET_AGTYPE_P(scanTupleSlot->tts_values[entity_position - 1]);
 
-    if (!AGT_ROOT_IS_SCALAR(original_entity))
+    if (!allow_composite && !AGT_ROOT_IS_SCALAR(original_entity))
         ereport(ERROR, (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
                 errmsg("DELETE clause can only delete vertices and edges")));
 
     original_entity_value = get_ith_agtype_value_from_container(&original_entity->root, 0);
 
-    if (original_entity_value->type != AGTV_VERTEX && original_entity_value->type != AGTV_EDGE)
+    if (original_entity_value == NULL ||
+        (original_entity_value->type != AGTV_VERTEX && original_entity_value->type != AGTV_EDGE))
         ereport(ERROR, (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
                 errmsg("DELETE clause can only delete vertices and edges")));
 
@@ -457,7 +460,8 @@ static void process_delete_list(CustomScanState *node)
             continue;
 
         original_entity_value = extract_entity(node, scanTupleSlot,
-                                               entity_position);
+                                               entity_position,
+                                               item->is_vle);
 
         id = GET_AGTYPE_VALUE_OBJECT_VALUE(original_entity_value, "id");
         label = GET_AGTYPE_VALUE_OBJECT_VALUE(original_entity_value, "label");

@@ -299,6 +299,7 @@ void read_cypher_delete_item(struct ExtensibleNode *node)
     READ_NODE_FIELD(entity_position);
     READ_STRING_FIELD(var_name);
     READ_BOOL_FIELD(is_expression);
+    READ_BOOL_FIELD(is_vle);
 }
 
 /*

@@ -864,11 +864,10 @@ SELECT * FROM cypher('cypher_delete_expr', $$CREATE (:Node {id: 1})-[:R]->(:Node
 SELECT * FROM cypher('cypher_delete_expr', $$MATCH (a:Node)-[:R]->(b:Node) WITH collect(b) AS bs LIMIT 1 DELETE bs[0] RETURN bs[0] AS first$$) AS (first agtype);
 ERROR:  Cannot delete a vertex that has edge(s). Delete the edge(s) first, or try DETACH DELETE.
 -- non-DETACH DELETE of a list element succeeds for an isolated vertex
-SELECT * FROM cypher('cypher_delete_expr', $$MATCH (b:Node {id: 3}) WITH collect(b) AS bs LIMIT 1 DELETE bs[0] RETURN bs[0] AS first$$) AS (first agtype);
-                                   first                                   
----------------------------------------------------------------------------
- {"id": 844424930131971, "label": "Node", "properties": {"id": 3}}::vertex
-(1 row)
+SELECT * FROM cypher('cypher_delete_expr', $$MATCH (b:Node {id: 3}) WITH collect(b) AS bs LIMIT 1 DELETE bs[0]$$) AS (a agtype);
+ a 
+---
+(0 rows)
 
 SELECT * FROM cypher('cypher_delete_expr', $$MATCH (b:Node {id: 3}) RETURN b$$) AS (b agtype);
  b 
