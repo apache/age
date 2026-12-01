@@ -76,6 +76,7 @@
 #define AGE_VARNAME_CREATE_CLAUSE AGE_DEFAULT_VARNAME_PREFIX"create_clause"
 #define AGE_VARNAME_CREATE_NULL_VALUE AGE_DEFAULT_VARNAME_PREFIX"create_null_value"
 #define AGE_VARNAME_DELETE_CLAUSE AGE_DEFAULT_VARNAME_PREFIX"delete_clause"
+#define AGE_VARNAME_DELETE_VALUE AGE_DEFAULT_VARNAME_PREFIX"delete_value"
 #define AGE_VARNAME_MERGE_CLAUSE AGE_DEFAULT_VARNAME_PREFIX"merge_clause"
 #define AGE_VARNAME_ID AGE_DEFAULT_VARNAME_PREFIX"id"
 #define AGE_VARNAME_SET_CLAUSE AGE_DEFAULT_VARNAME_PREFIX"set_clause"
@@ -2804,53 +2805,72 @@ static List *transform_cypher_delete_item_list(cypher_parsestate *cpstate,
     foreach(lc, delete_item_list)
     {
         Node *expr = lfirst(lc);
-        ColumnRef *col;
-        String *val;
         Integer *pos;
         int resno;
+        char *var_name = NULL;
 
         cypher_delete_item *item = make_ag_node(cypher_delete_item);
 
-        if (!IsA(expr, ColumnRef))
+        if (IsA(expr, ColumnRef))
         {
-            ereport(ERROR,
-                    (errmsg_internal("unexpected Node for cypher_clause")));
+            ColumnRef *col = (ColumnRef *)expr;
+            String *val;
+
+            if (list_length(col->fields) == 1)
+            {
+                val = linitial(col->fields);
+
+                if (IsA(val, String))
+                {
+                    var_name = val->sval;
+                }
+            }
         }
 
-        col = (ColumnRef *)expr;
-
-        if (list_length(col->fields) != 1)
+        if (var_name != NULL)
         {
-            ereport(ERROR,
-                    (errmsg_internal("unexpected Node for cypher_clause")));
+            ColumnRef *col = (ColumnRef *)expr;
+
+            resno = get_target_entry_resno(query->targetList, var_name);
+            if (resno == -1)
+            {
+                ereport(ERROR,
+                        (errcode(ERRCODE_INVALID_COLUMN_REFERENCE),
+                         errmsg("undefined reference to variable %s in DELETE clause",
+                                var_name),
+                         parser_errposition(pstate, col->location)));
+            }
+
+            /* Add ACL_DELETE permission to the entity's label table */
+            add_entity_permissions(cpstate, var_name, ACL_DELETE);
+
+            add_volatile_wrapper_to_target_entry(query->targetList, resno);
         }
-
-        val = linitial(col->fields);
-
-        if (!IsA(val, String))
+        else
         {
-            ereport(ERROR,
-                    (errmsg_internal("unexpected Node for cypher_clause")));
+            TargetEntry *target_item;
+
+            target_item = transform_cypher_item(cpstate, expr, NULL,
+                                                EXPR_KIND_SELECT_TARGET,
+                                                AGE_VARNAME_DELETE_VALUE,
+                                                false);
+
+            if (nodeTag(target_item->expr) == T_Aggref)
+            {
+                ereport(ERROR,
+                        (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+                         errmsg("invalid use of aggregation in DELETE clause"),
+                         parser_errposition(pstate, exprLocation(expr))));
+            }
+
+            target_item->expr = add_volatile_wrapper(target_item->expr);
+            query->targetList = lappend(query->targetList, target_item);
+            resno = target_item->resno;
         }
-
-        resno = get_target_entry_resno(query->targetList, val->sval);
-        if (resno == -1)
-        {
-            ereport(ERROR,
-                    (errcode(ERRCODE_INVALID_COLUMN_REFERENCE),
-                     errmsg("undefined reference to variable %s in DELETE clause",
-                            val->sval),
-                     parser_errposition(pstate, col->location)));
-        }
-
-        /* Add ACL_DELETE permission to the entity's label table */
-        add_entity_permissions(cpstate, val->sval, ACL_DELETE);
-
-        add_volatile_wrapper_to_target_entry(query->targetList, resno);
 
         pos = makeInteger(resno);
 
-        item->var_name = val->sval;
+        item->var_name = var_name;
         item->entity_position = pos;
 
         items = lappend(items, item);
