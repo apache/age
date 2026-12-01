@@ -132,7 +132,7 @@ SELECT * FROM cypher('expr', $$
 RETURN $var
 $$, $1) AS t(i agtype);
 EXECUTE cypher_parameter_invalid_argument('[1]');
-ERROR:  array index must resolve to an integer value
+ERROR:  cannot access property "var" on a list value
 -- missing parameters argument
 PREPARE cypher_missing_params_argument(int) AS
 SELECT $1, * FROM cypher('expr', $$
@@ -10781,6 +10781,102 @@ drop cascades to table issue_2391._ag_label_edge
 drop cascades to table issue_2391."Item"
 drop cascades to table issue_2391."Nested"
 NOTICE:  graph "issue_2391" has been dropped
+ drop_graph 
+------------
+ 
+(1 row)
+
+--
+-- Issue 2623 - property access on a list value
+--
+SELECT create_graph('issue_2623');
+NOTICE:  graph "issue_2623" has been created
+ create_graph 
+--------------
+ 
+(1 row)
+
+DO $do$
+DECLARE
+    err_sqlstate text;
+    err_message text;
+BEGIN
+    PERFORM * FROM cypher('issue_2623', $cypher$
+        RETURN [{a: 1}].a
+    $cypher$) AS (dot_list agtype);
+EXCEPTION WHEN others THEN
+    GET STACKED DIAGNOSTICS err_sqlstate = RETURNED_SQLSTATE,
+        err_message = MESSAGE_TEXT;
+    RAISE NOTICE '%: %', err_sqlstate, err_message;
+END
+$do$;
+NOTICE:  42804: cannot access property "a" on a list value
+SELECT * FROM cypher('issue_2623', $$
+    CREATE (:A {x: 1})-[:E {id: 1}]->()-[:F {id: 1}]->(:C)
+$$) AS (a agtype);
+ a 
+---
+(0 rows)
+
+DO $do$
+DECLARE
+    err_sqlstate text;
+    err_message text;
+BEGIN
+    PERFORM * FROM cypher('issue_2623', $cypher$
+        MATCH (:A {x: 1})-[e:E*0..1]->()-[f:F]->(:C)
+        WHERE e.id + f.id > 0
+        RETURN 1
+    $cypher$) AS (d1 agtype);
+EXCEPTION WHEN others THEN
+    GET STACKED DIAGNOSTICS err_sqlstate = RETURNED_SQLSTATE,
+        err_message = MESSAGE_TEXT;
+    RAISE NOTICE '%: %', err_sqlstate, err_message;
+END
+$do$;
+NOTICE:  42804: cannot access property "id" on a list value
+-- control: non-integer subscripts are invalid parameter values
+DO $do$
+DECLARE
+    err_sqlstate text;
+    err_message text;
+BEGIN
+    PERFORM * FROM cypher('issue_2623', $cypher$
+        RETURN [1, 2][true]
+    $cypher$) AS (bad_index agtype);
+EXCEPTION WHEN others THEN
+    GET STACKED DIAGNOSTICS err_sqlstate = RETURNED_SQLSTATE,
+        err_message = MESSAGE_TEXT;
+    RAISE NOTICE '%: %', err_sqlstate, err_message;
+END
+$do$;
+NOTICE:  22023: array index must resolve to an integer value
+-- controls: integer subscripts and property access on a list element
+SELECT * FROM cypher('issue_2623', $$
+    RETURN [{a: 1}][0].a
+$$) AS (dot_list_element agtype);
+ dot_list_element 
+------------------
+ 1
+(1 row)
+
+SELECT * FROM cypher('issue_2623', $$
+    RETURN [1, 2][0]
+$$) AS (list_element agtype);
+ list_element 
+--------------
+ 1
+(1 row)
+
+SELECT * FROM drop_graph('issue_2623', true);
+NOTICE:  drop cascades to 6 other objects
+DETAIL:  drop cascades to table issue_2623._ag_label_vertex
+drop cascades to table issue_2623._ag_label_edge
+drop cascades to table issue_2623."A"
+drop cascades to table issue_2623."E"
+drop cascades to table issue_2623."F"
+drop cascades to table issue_2623."C"
+NOTICE:  graph "issue_2623" has been dropped
  drop_graph 
 ------------
  

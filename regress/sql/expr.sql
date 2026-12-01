@@ -4233,5 +4233,72 @@ $$) AS (n agtype);
 SELECT * FROM drop_graph('issue_2391', true);
 
 --
+-- Issue 2623 - property access on a list value
+--
+SELECT create_graph('issue_2623');
+
+DO $do$
+DECLARE
+    err_sqlstate text;
+    err_message text;
+BEGIN
+    PERFORM * FROM cypher('issue_2623', $cypher$
+        RETURN [{a: 1}].a
+    $cypher$) AS (dot_list agtype);
+EXCEPTION WHEN others THEN
+    GET STACKED DIAGNOSTICS err_sqlstate = RETURNED_SQLSTATE,
+        err_message = MESSAGE_TEXT;
+    RAISE NOTICE '%: %', err_sqlstate, err_message;
+END
+$do$;
+
+SELECT * FROM cypher('issue_2623', $$
+    CREATE (:A {x: 1})-[:E {id: 1}]->()-[:F {id: 1}]->(:C)
+$$) AS (a agtype);
+
+DO $do$
+DECLARE
+    err_sqlstate text;
+    err_message text;
+BEGIN
+    PERFORM * FROM cypher('issue_2623', $cypher$
+        MATCH (:A {x: 1})-[e:E*0..1]->()-[f:F]->(:C)
+        WHERE e.id + f.id > 0
+        RETURN 1
+    $cypher$) AS (d1 agtype);
+EXCEPTION WHEN others THEN
+    GET STACKED DIAGNOSTICS err_sqlstate = RETURNED_SQLSTATE,
+        err_message = MESSAGE_TEXT;
+    RAISE NOTICE '%: %', err_sqlstate, err_message;
+END
+$do$;
+
+-- control: non-integer subscripts are invalid parameter values
+DO $do$
+DECLARE
+    err_sqlstate text;
+    err_message text;
+BEGIN
+    PERFORM * FROM cypher('issue_2623', $cypher$
+        RETURN [1, 2][true]
+    $cypher$) AS (bad_index agtype);
+EXCEPTION WHEN others THEN
+    GET STACKED DIAGNOSTICS err_sqlstate = RETURNED_SQLSTATE,
+        err_message = MESSAGE_TEXT;
+    RAISE NOTICE '%: %', err_sqlstate, err_message;
+END
+$do$;
+
+-- controls: integer subscripts and property access on a list element
+SELECT * FROM cypher('issue_2623', $$
+    RETURN [{a: 1}][0].a
+$$) AS (dot_list_element agtype);
+SELECT * FROM cypher('issue_2623', $$
+    RETURN [1, 2][0]
+$$) AS (list_element agtype);
+
+SELECT * FROM drop_graph('issue_2623', true);
+
+--
 -- End of tests
 --
