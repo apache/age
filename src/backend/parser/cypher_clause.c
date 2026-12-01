@@ -2849,19 +2849,22 @@ static List *transform_cypher_delete_item_list(cypher_parsestate *cpstate,
         else
         {
             TargetEntry *target_item;
+            bool old_expr_has_agg = cpstate->exprHasAgg;
 
+            cpstate->exprHasAgg = false;
             target_item = transform_cypher_item(cpstate, expr, NULL,
                                                 EXPR_KIND_SELECT_TARGET,
                                                 AGE_VARNAME_DELETE_VALUE,
                                                 false);
 
-            if (nodeTag(target_item->expr) == T_Aggref)
+            if (cpstate->exprHasAgg)
             {
                 ereport(ERROR,
                         (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
                          errmsg("invalid use of aggregation in DELETE clause"),
                          parser_errposition(pstate, exprLocation(expr))));
             }
+            cpstate->exprHasAgg = old_expr_has_agg;
 
             target_item->expr = add_volatile_wrapper(target_item->expr);
             query->targetList = lappend(query->targetList, target_item);
