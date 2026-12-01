@@ -512,6 +512,8 @@ typedef struct cypher_delete_item
     ExtensibleNode extensible;
     Integer *entity_position;
     char *var_name;
+    bool is_expression;
+    bool is_vle;
 } cypher_delete_item;
 
 typedef struct cypher_merge_information

@@ -159,6 +159,8 @@ void copy_cypher_delete_item(ExtensibleNode *newnode, const ExtensibleNode *from
 
     COPY_NODE_FIELD(entity_position);
     COPY_STRING_FIELD(var_name);
+    COPY_SCALAR_FIELD(is_expression);
+    COPY_SCALAR_FIELD(is_vle);
 }
 
 /* copy function for cypher_merge_information */

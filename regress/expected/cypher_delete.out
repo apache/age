@@ -846,5 +846,103 @@ NOTICE:  graph "cypher_delete" has been dropped
 (1 row)
 
 --
+-- DELETE expressions
+--
+SELECT create_graph('cypher_delete_expr');
+NOTICE:  graph "cypher_delete_expr" has been created
+ create_graph 
+--------------
+ 
+(1 row)
+
+SELECT * FROM cypher('cypher_delete_expr', $$CREATE (:Node {id: 1})-[:R]->(:Node {id: 2}), (:Node {id: 3})$$) AS (a agtype);
+ a 
+---
+(0 rows)
+
+-- non-DETACH DELETE of a list element fails while the vertex has edges
+SELECT * FROM cypher('cypher_delete_expr', $$MATCH (a:Node)-[:R]->(b:Node) WITH collect(b) AS bs LIMIT 1 DELETE bs[0] RETURN bs[0] AS first$$) AS (first agtype);
+ERROR:  Cannot delete a vertex that has edge(s). Delete the edge(s) first, or try DETACH DELETE.
+-- non-DETACH DELETE of a list element succeeds for an isolated vertex
+SELECT * FROM cypher('cypher_delete_expr', $$MATCH (b:Node {id: 3}) WITH collect(b) AS bs LIMIT 1 DELETE bs[0]$$) AS (a agtype);
+ a 
+---
+(0 rows)
+
+SELECT * FROM cypher('cypher_delete_expr', $$MATCH (b:Node {id: 3}) RETURN b$$) AS (b agtype);
+ b 
+---
+(0 rows)
+
+-- DETACH DELETE of a list element deletes the vertex and its edges
+SELECT * FROM cypher('cypher_delete_expr', $$MATCH (a:Node)-[:R]->(b:Node) WITH collect(b) AS bs LIMIT 1 DETACH DELETE bs[0] RETURN bs[0] AS first$$) AS (first agtype);
+                                   first                                   
+---------------------------------------------------------------------------
+ {"id": 844424930131970, "label": "Node", "properties": {"id": 2}}::vertex
+(1 row)
+
+SELECT * FROM cypher('cypher_delete_expr', $$MATCH ()-[r]->() RETURN r$$) AS (r agtype);
+ r 
+---
+(0 rows)
+
+SELECT * FROM cypher('cypher_delete_expr', $$MATCH (n:Node) RETURN n ORDER BY id(n)$$) AS (n agtype);
+                                     n                                     
+---------------------------------------------------------------------------
+ {"id": 844424930131969, "label": "Node", "properties": {"id": 1}}::vertex
+(1 row)
+
+-- DELETE of a path element
+SELECT * FROM cypher('cypher_delete_expr', $$CREATE (:Node {id: 4})-[:R]->(:Node {id: 5})$$) AS (a agtype);
+ a 
+---
+(0 rows)
+
+SELECT * FROM cypher('cypher_delete_expr', $$MATCH p=(:Node {id: 4})-[:R]->(:Node {id: 5}) DETACH DELETE nodes(p)[0] RETURN nodes(p)[0] AS first$$) AS (first agtype);
+                                   first                                   
+---------------------------------------------------------------------------
+ {"id": 844424930131972, "label": "Node", "properties": {"id": 4}}::vertex
+(1 row)
+
+SELECT * FROM cypher('cypher_delete_expr', $$MATCH ()-[r]->() RETURN r$$) AS (r agtype);
+ r 
+---
+(0 rows)
+
+-- DELETE of an edge list element
+SELECT * FROM cypher('cypher_delete_expr', $$CREATE (:Node {id: 6})-[:R]->(:Node {id: 7})$$) AS (a agtype);
+ a 
+---
+(0 rows)
+
+SELECT * FROM cypher('cypher_delete_expr', $$MATCH ()-[r:R]->() WITH collect(r) AS rs LIMIT 1 DELETE rs[0] RETURN rs[0] AS edge$$) AS (edge agtype);
+                                                          edge                                                          
+------------------------------------------------------------------------------------------------------------------------
+ {"id": 1125899906842627, "label": "R", "end_id": 844424930131975, "start_id": 844424930131974, "properties": {}}::edge
+(1 row)
+
+SELECT * FROM cypher('cypher_delete_expr', $$MATCH ()-[r]->() RETURN r$$) AS (r agtype);
+ r 
+---
+(0 rows)
+
+-- non-entity expressions produce a user-facing error
+SELECT * FROM cypher('cypher_delete_expr', $$MATCH (b:Node) DELETE 1 RETURN b$$) AS (b agtype);
+ERROR:  DELETE clause can only delete vertices and edges
+SELECT * FROM cypher('cypher_delete_expr', $$MATCH (b:Node) WITH collect(b) AS bs LIMIT 1 DELETE bs RETURN bs$$) AS (bs agtype);
+ERROR:  DELETE clause can only delete vertices and edges
+SELECT drop_graph('cypher_delete_expr', true);
+NOTICE:  drop cascades to 4 other objects
+DETAIL:  drop cascades to table cypher_delete_expr._ag_label_vertex
+drop cascades to table cypher_delete_expr._ag_label_edge
+drop cascades to table cypher_delete_expr."Node"
+drop cascades to table cypher_delete_expr."R"
+NOTICE:  graph "cypher_delete_expr" has been dropped
+ drop_graph 
+------------
+ 
+(1 row)
+
+--
 -- End
 --

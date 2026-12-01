@@ -309,5 +309,39 @@ DROP FUNCTION delete_test;
 SELECT drop_graph('cypher_delete', true);
 
 --
+-- DELETE expressions
+--
+SELECT create_graph('cypher_delete_expr');
+SELECT * FROM cypher('cypher_delete_expr', $$CREATE (:Node {id: 1})-[:R]->(:Node {id: 2}), (:Node {id: 3})$$) AS (a agtype);
+
+-- non-DETACH DELETE of a list element fails while the vertex has edges
+SELECT * FROM cypher('cypher_delete_expr', $$MATCH (a:Node)-[:R]->(b:Node) WITH collect(b) AS bs LIMIT 1 DELETE bs[0] RETURN bs[0] AS first$$) AS (first agtype);
+
+-- non-DETACH DELETE of a list element succeeds for an isolated vertex
+SELECT * FROM cypher('cypher_delete_expr', $$MATCH (b:Node {id: 3}) WITH collect(b) AS bs LIMIT 1 DELETE bs[0]$$) AS (a agtype);
+SELECT * FROM cypher('cypher_delete_expr', $$MATCH (b:Node {id: 3}) RETURN b$$) AS (b agtype);
+
+-- DETACH DELETE of a list element deletes the vertex and its edges
+SELECT * FROM cypher('cypher_delete_expr', $$MATCH (a:Node)-[:R]->(b:Node) WITH collect(b) AS bs LIMIT 1 DETACH DELETE bs[0] RETURN bs[0] AS first$$) AS (first agtype);
+SELECT * FROM cypher('cypher_delete_expr', $$MATCH ()-[r]->() RETURN r$$) AS (r agtype);
+SELECT * FROM cypher('cypher_delete_expr', $$MATCH (n:Node) RETURN n ORDER BY id(n)$$) AS (n agtype);
+
+-- DELETE of a path element
+SELECT * FROM cypher('cypher_delete_expr', $$CREATE (:Node {id: 4})-[:R]->(:Node {id: 5})$$) AS (a agtype);
+SELECT * FROM cypher('cypher_delete_expr', $$MATCH p=(:Node {id: 4})-[:R]->(:Node {id: 5}) DETACH DELETE nodes(p)[0] RETURN nodes(p)[0] AS first$$) AS (first agtype);
+SELECT * FROM cypher('cypher_delete_expr', $$MATCH ()-[r]->() RETURN r$$) AS (r agtype);
+
+-- DELETE of an edge list element
+SELECT * FROM cypher('cypher_delete_expr', $$CREATE (:Node {id: 6})-[:R]->(:Node {id: 7})$$) AS (a agtype);
+SELECT * FROM cypher('cypher_delete_expr', $$MATCH ()-[r:R]->() WITH collect(r) AS rs LIMIT 1 DELETE rs[0] RETURN rs[0] AS edge$$) AS (edge agtype);
+SELECT * FROM cypher('cypher_delete_expr', $$MATCH ()-[r]->() RETURN r$$) AS (r agtype);
+
+-- non-entity expressions produce a user-facing error
+SELECT * FROM cypher('cypher_delete_expr', $$MATCH (b:Node) DELETE 1 RETURN b$$) AS (b agtype);
+SELECT * FROM cypher('cypher_delete_expr', $$MATCH (b:Node) WITH collect(b) AS bs LIMIT 1 DELETE bs RETURN bs$$) AS (bs agtype);
+
+SELECT drop_graph('cypher_delete_expr', true);
+
+--
 -- End
 --

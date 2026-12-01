@@ -475,6 +475,8 @@ void out_cypher_delete_item(StringInfo str, const ExtensibleNode *node)
 
     WRITE_NODE_FIELD(entity_position);
     WRITE_STRING_FIELD(var_name);
+    WRITE_BOOL_FIELD(is_expression);
+    WRITE_BOOL_FIELD(is_vle);
 }
 
 /* serialization function for the cypher_merge_information ExtensibleNode. */
