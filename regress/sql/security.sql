@@ -550,6 +550,42 @@ $$) AS (start_name agtype, end_name agtype);
 RESET ROLE;
 
 -- ============================================================================
+-- PART 13: DELETE Expression Permission Tests
+-- ============================================================================
+
+SELECT * FROM cypher('security_test', $$
+    CREATE (:Person {name: 'ExpressionDelete'})
+$$) AS (a agtype);
+
+SET ROLE security_test_readonly;
+
+-- Test: DELETE of an expression should fail without DELETE permission
+SELECT * FROM cypher('security_test', $$
+    MATCH (p:Person {name: 'ExpressionDelete'})
+    WITH collect(p) AS ps
+    DELETE ps[0]
+    RETURN ps[0]
+$$) AS (a agtype);
+
+RESET ROLE;
+SET ROLE security_test_delete;
+
+-- Test: DELETE of an expression should succeed with DELETE permission
+SELECT * FROM cypher('security_test', $$
+    MATCH (p:Person {name: 'ExpressionDelete'})
+    WITH collect(p) AS ps
+    DELETE ps[0]
+    RETURN ps[0]
+$$) AS (a agtype);
+
+-- Verify deletion
+SELECT * FROM cypher('security_test', $$
+    MATCH (p:Person {name: 'ExpressionDelete'}) RETURN p
+$$) AS (p agtype);
+
+RESET ROLE;
+
+-- ============================================================================
 -- Cleanup
 -- ============================================================================
 
