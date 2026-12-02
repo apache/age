@@ -111,3 +111,16 @@ $$;
 ALTER FUNCTION ag_catalog.agtype_string_match_starts_with(agtype, agtype) IMMUTABLE;
 
 ALTER FUNCTION ag_catalog.agtype_string_match_ends_with(agtype, agtype) IMMUTABLE;
+
+CREATE FUNCTION ag_catalog.agtype_in_predicate_support(internal)
+    RETURNS internal
+    LANGUAGE c
+AS 'MODULE_PATHNAME';
+
+CREATE FUNCTION ag_catalog.agtype_in_predicate(agtype, agtype)
+    RETURNS boolean
+    LANGUAGE c
+    IMMUTABLE
+SUPPORT ag_catalog.agtype_in_predicate_support
+PARALLEL SAFE
+AS 'MODULE_PATHNAME';

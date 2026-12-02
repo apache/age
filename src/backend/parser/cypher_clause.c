@@ -1676,12 +1676,7 @@ static Query *transform_cypher_list_comprehension(cypher_parsestate *cpstate,
                          (AttrNumber) child_pstate->p_next_resno++,
                          list_comp->varname, false);
 
-    qual = transform_cypher_expr(child_cpstate, list_comp->where,
-                                 EXPR_KIND_WHERE);
-    if (qual)
-    {
-        qual = coerce_to_boolean(child_pstate, qual, "WHERE");
-    }
+    qual = transform_cypher_where(child_cpstate, list_comp->where);
 
     query->targetList = lappend(query->targetList, te);
     query->jointree = makeFromExpr(child_pstate->p_joinlist, (Node *) qual);
@@ -2032,12 +2027,7 @@ static Query *transform_cypher_predicate_function(cypher_parsestate *cpstate,
     setNamespaceLateralState(child_pstate->p_namespace, false, true);
 
     /* Transform the predicate expression */
-    pred = transform_cypher_expr(child_cpstate, pred_func->where,
-                                 EXPR_KIND_WHERE);
-    if (pred)
-    {
-        pred = coerce_to_boolean(child_pstate, pred, "WHERE");
-    }
+    pred = transform_cypher_where(child_cpstate, pred_func->where);
 
     /*
      * Build a CASE expression that preserves three-valued NULL semantics.
@@ -3812,8 +3802,7 @@ static Query *transform_cypher_clause_with_where(cypher_parsestate *cpstate,
         query->rtable = pstate->p_rtable;
         query->rteperminfos = pstate->p_rteperminfos;
 
-        where_qual = transform_cypher_expr(cpstate, where, EXPR_KIND_WHERE);
-        where_qual = coerce_to_boolean(pstate, where_qual, "WHERE");
+        where_qual = transform_cypher_where(cpstate, where);
 
         query->jointree = makeFromExpr(pstate->p_joinlist, where_qual);
         assign_query_collations(pstate, query);
@@ -4067,9 +4056,7 @@ static RangeTblEntry *transform_cypher_optional_match_clause(cypher_parsestate *
     {
         Node *where_qual;
 
-        where_qual = transform_cypher_expr(cpstate, saved_where,
-                                           EXPR_KIND_WHERE);
-        where_qual = coerce_to_boolean(pstate, where_qual, "WHERE");
+        where_qual = transform_cypher_where(cpstate, saved_where);
         j->quals = where_qual;
     }
 
@@ -4673,21 +4660,13 @@ static void transform_match_pattern(cypher_parsestate *cpstate, Query *query,
     {
         Expr *where_qual;
 
-        where_qual = (Expr *)transform_cypher_expr(cpstate, where,
-                                                   EXPR_KIND_WHERE);
+        where_qual = (Expr *)transform_cypher_where(cpstate, where);
         if (expr == NULL)
         {
             expr = where_qual;
         }
         else
         {
-            /*
-             * coerce the WHERE clause to a boolean before AND with the property
-             * constraints, otherwise there could be evaluation issues.
-             */
-            where_qual = (Expr *)coerce_to_boolean(pstate, (Node *)where_qual,
-                                                   "WHERE");
-
             expr = makeBoolExpr(AND_EXPR, list_make2(expr, where_qual), -1);
         }
     }

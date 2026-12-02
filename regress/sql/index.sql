@@ -468,6 +468,46 @@ SELECT value FROM agtype_btree_test WHERE value = '2'::agtype ORDER BY value;
 DROP TABLE agtype_btree_test;
 COMMIT;
 
+-- A list parameter can use a property index in a custom plan (issue #2582).
+\pset format unaligned
+SET enable_seqscan = on;
+SET plan_cache_mode = force_custom_plan;
+
+SELECT * FROM cypher('cypher_index', $$
+    UNWIND range(1, 2000) AS i
+    CREATE (:Item {pid: i})
+$$) AS (v agtype);
+SELECT * FROM cypher('cypher_index', $$
+    CREATE (:Item {pid: 16.0}), (:Item)
+$$) AS (v agtype);
+
+CREATE INDEX item_pid_idx ON cypher_index."Item"
+    (agtype_access_operator(properties, '"pid"'::agtype));
+ANALYZE cypher_index."Item";
+
+PREPARE bound_in(agtype) AS
+SELECT * FROM cypher('cypher_index', $$
+    MATCH (a:Item)
+    WHERE a.pid IN $pids
+    RETURN a.pid ORDER BY a.pid
+$$, $1) AS (pid agtype);
+
+EXPLAIN (COSTS OFF) EXECUTE bound_in('{"pids": [16, 42, 900]}');
+-- The B-tree can also find 16.0 for 16. Rechecking IN must reject it.
+EXECUTE bound_in('{"pids": [16, 16, null, 42, 900]}');
+EXECUTE bound_in('{"pids": [16.0, 42]}');
+EXECUTE bound_in('{"pids": []}');
+EXECUTE bound_in('{"pids": null}');
+EXECUTE bound_in('{"pids": 16}');
+
+-- A generic plan still evaluates IN with the supplied list on each call.
+SET plan_cache_mode = force_generic_plan;
+EXECUTE bound_in('{"pids": [16, 42, 900]}');
+EXECUTE bound_in('{"pids": [17]}');
+DEALLOCATE bound_in;
+RESET plan_cache_mode;
+\pset format aligned
+
 --
 -- General Cleanup
 --
