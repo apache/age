@@ -29,6 +29,7 @@
 
 Node *transform_cypher_expr(cypher_parsestate *cpstate, Node *expr,
                             ParseExprKind expr_kind);
+Node *transform_cypher_where(cypher_parsestate *cpstate, Node *expr);
 Node *make_properties_expr(Node *prop_var);
 bool is_vertex_or_edge(Node *node);
 Node *extract_field_from_record(Node *node, char *field_name);

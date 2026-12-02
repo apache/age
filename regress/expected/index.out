@@ -848,17 +848,83 @@ SELECT value FROM agtype_btree_test WHERE value = '2'::agtype ORDER BY value;
 
 DROP TABLE agtype_btree_test;
 COMMIT;
+-- A list parameter can use a property index in a custom plan (issue #2582).
+\pset format unaligned
+SET enable_seqscan = on;
+SET plan_cache_mode = force_custom_plan;
+SELECT * FROM cypher('cypher_index', $$
+    UNWIND range(1, 2000) AS i
+    CREATE (:Item {pid: i})
+$$) AS (v agtype);
+v
+(0 rows)
+SELECT * FROM cypher('cypher_index', $$
+    CREATE (:Item {pid: 16.0}), (:Item)
+$$) AS (v agtype);
+v
+(0 rows)
+CREATE INDEX item_pid_idx ON cypher_index."Item"
+    (agtype_access_operator(properties, '"pid"'::agtype));
+ANALYZE cypher_index."Item";
+PREPARE bound_in(agtype) AS
+SELECT * FROM cypher('cypher_index', $$
+    MATCH (a:Item)
+    WHERE a.pid IN $pids
+    RETURN a.pid ORDER BY a.pid
+$$, $1) AS (pid agtype);
+EXPLAIN (COSTS OFF) EXECUTE bound_in('{"pids": [16, 42, 900]}');
+QUERY PLAN
+Index Scan using item_pid_idx on "Item" a
+  Index Cond: (agtype_access_operator(VARIADIC ARRAY[properties, '"pid"'::agtype]) = ANY ('{16,42,900}'::agtype[]))
+  Filter: agtype_in_predicate('[16, 42, 900]'::agtype, agtype_access_operator(VARIADIC ARRAY[properties, '"pid"'::agtype]))
+(3 rows)
+-- The B-tree can also find 16.0 for 16. Rechecking IN must reject it.
+EXECUTE bound_in('{"pids": [16, 16, null, 42, 900]}');
+pid
+16
+42
+900
+(3 rows)
+EXECUTE bound_in('{"pids": [16.0, 42]}');
+pid
+16.0
+42
+(2 rows)
+EXECUTE bound_in('{"pids": []}');
+pid
+(0 rows)
+EXECUTE bound_in('{"pids": null}');
+pid
+(0 rows)
+EXECUTE bound_in('{"pids": 16}');
+ERROR:  object of IN must be a list
+-- A generic plan still evaluates IN with the supplied list on each call.
+SET plan_cache_mode = force_generic_plan;
+EXECUTE bound_in('{"pids": [16, 42, 900]}');
+pid
+16
+42
+900
+(3 rows)
+EXECUTE bound_in('{"pids": [17]}');
+pid
+17
+(1 row)
+DEALLOCATE bound_in;
+RESET plan_cache_mode;
+\pset format aligned
 --
 -- General Cleanup
 --
 SELECT drop_graph('cypher_index', true);
-NOTICE:  drop cascades to 6 other objects
+NOTICE:  drop cascades to 7 other objects
 DETAIL:  drop cascades to table cypher_index._ag_label_vertex
 drop cascades to table cypher_index._ag_label_edge
 drop cascades to table cypher_index.idx
 drop cascades to table cypher_index."Country"
 drop cascades to table cypher_index.has_city
 drop cascades to table cypher_index."City"
+drop cascades to table cypher_index."Item"
 NOTICE:  graph "cypher_index" has been dropped
  drop_graph 
 ------------

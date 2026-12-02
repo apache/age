@@ -168,3 +168,15 @@ CREATE FUNCTION ag_catalog.agtype_in_operator(agtype, agtype)
 PARALLEL SAFE
 AS 'MODULE_PATHNAME';
 
+CREATE FUNCTION ag_catalog.agtype_in_predicate_support(internal)
+    RETURNS internal
+    LANGUAGE c
+AS 'MODULE_PATHNAME';
+
+CREATE FUNCTION ag_catalog.agtype_in_predicate(agtype, agtype)
+    RETURNS boolean
+    LANGUAGE c
+    IMMUTABLE
+SUPPORT ag_catalog.agtype_in_predicate_support
+PARALLEL SAFE
+AS 'MODULE_PATHNAME';

@@ -75,7 +75,10 @@ static Node *transform_cypher_bool_const(cypher_parsestate *cpstate,
                                          cypher_bool_const *bc);
 static Node *transform_cypher_integer_const(cypher_parsestate *cpstate,
                                             cypher_integer_const *ic);
-static Node *transform_AEXPR_IN(cypher_parsestate *cpstate, A_Expr *a);
+static Node *transform_AEXPR_IN(cypher_parsestate *cpstate, A_Expr *a,
+                                bool as_predicate);
+static Node *transform_cypher_bool_arg(cypher_parsestate *cpstate, Node *expr,
+                                       const char *construct_name);
 static Node *transform_cypher_param(cypher_parsestate *cpstate,
                                     cypher_param *cp);
 static Node *transform_cypher_map(cypher_parsestate *cpstate, cypher_map *cm);
@@ -138,6 +141,41 @@ Node *transform_cypher_expr(cypher_parsestate *cpstate, Node *expr,
     return result;
 }
 
+/* Transform WHERE expressions in a context that requires a SQL boolean. */
+Node *transform_cypher_where(cypher_parsestate *cpstate, Node *expr)
+{
+    ParseState *pstate = (ParseState *)cpstate;
+    ParseExprKind old_expr_kind = pstate->p_expr_kind;
+    Node *result;
+
+    pstate->p_expr_kind = EXPR_KIND_WHERE;
+    result = transform_cypher_bool_arg(cpstate, expr, "WHERE");
+    pstate->p_expr_kind = old_expr_kind;
+
+    return result;
+}
+
+static Node *transform_cypher_bool_arg(cypher_parsestate *cpstate, Node *expr,
+                                       const char *construct_name)
+{
+    Node *result;
+
+    if (expr == NULL)
+        return NULL;
+
+    /*
+     * Use the boolean form only where a boolean is required. In other
+     * expressions, a parameterized IN must still return agtype.
+     */
+    if (IsA(expr, A_Expr) && ((A_Expr *)expr)->kind == AEXPR_IN &&
+        is_ag_node(((A_Expr *)expr)->rexpr, cypher_param))
+        result = transform_AEXPR_IN(cpstate, (A_Expr *)expr, true);
+    else
+        result = transform_cypher_expr_recurse(cpstate, expr);
+
+    return coerce_to_boolean((ParseState *)cpstate, result, construct_name);
+}
+
 static Node *transform_cypher_expr_recurse(cypher_parsestate *cpstate,
                                            Node *expr)
 {
@@ -164,7 +202,7 @@ static Node *transform_cypher_expr_recurse(cypher_parsestate *cpstate,
         case AEXPR_OP:
             return transform_AEXPR_OP(cpstate, a);
         case AEXPR_IN:
-            return transform_AEXPR_IN(cpstate, a);
+            return transform_AEXPR_IN(cpstate, a, false);
         default:
             ereport(ERROR, (errmsg_internal("unrecognized A_Expr kind: %d",
                                             a->kind)));
@@ -581,7 +619,8 @@ static Node *transform_cypher_comparison_aexpr_OP(cypher_parsestate *cpstate,
 }
 
 
-static Node *transform_AEXPR_IN(cypher_parsestate *cpstate, A_Expr *a)
+static Node *transform_AEXPR_IN(cypher_parsestate *cpstate, A_Expr *a,
+                                bool as_predicate)
 {
     ParseState *pstate = (ParseState *)cpstate;
     cypher_list *rexpr;
@@ -606,12 +645,14 @@ static Node *transform_AEXPR_IN(cypher_parsestate *cpstate, A_Expr *a)
         args = lappend(args, transform_cypher_expr_recurse(cpstate, a->rexpr));
         args = lappend(args, transform_cypher_expr_recurse(cpstate, a->lexpr));
 
-        /* get the agtype_in_operator function */
-        func_in_oid = get_ag_func_oid("agtype_in_operator", 2, AGTYPEOID,
-                                    AGTYPEOID);
+        func_in_oid = get_ag_func_oid(as_predicate ? "agtype_in_predicate" :
+                                     "agtype_in_operator",
+                                     2, AGTYPEOID, AGTYPEOID);
 
-        func_in_expr = makeFuncExpr(func_in_oid, AGTYPEOID, args, InvalidOid,
-                                    InvalidOid, COERCE_EXPLICIT_CALL);
+        func_in_expr = makeFuncExpr(func_in_oid,
+                                    as_predicate ? BOOLOID : AGTYPEOID,
+                                    args, InvalidOid, InvalidOid,
+                                    COERCE_EXPLICIT_CALL);
 
         func_in_expr->location = exprLocation(a->lexpr);
 
@@ -753,7 +794,6 @@ static Node *transform_AEXPR_IN(cypher_parsestate *cpstate, A_Expr *a)
 
 static Node *transform_BoolExpr(cypher_parsestate *cpstate, BoolExpr *expr)
 {
-    ParseState *pstate = (ParseState *)cpstate;
     List *args = NIL;
     const char *opname;
     ListCell *la;
@@ -779,8 +819,7 @@ static Node *transform_BoolExpr(cypher_parsestate *cpstate, BoolExpr *expr)
     {
         Node *arg = lfirst(la);
 
-        arg = transform_cypher_expr_recurse(cpstate, arg);
-        arg = coerce_to_boolean(pstate, arg, opname);
+        arg = transform_cypher_bool_arg(cpstate, arg, opname);
 
         args = lappend(args, arg);
     }

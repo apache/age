@@ -42,14 +42,20 @@
 #include "catalog/pg_am_d.h"
 #include "catalog/pg_collation_d.h"
 #include "catalog/pg_operator_d.h"
+#include "commands/defrem.h"
 #include "funcapi.h"
 #include "libpq/pqformat.h"
 #include "miscadmin.h"
 #include "parser/parse_coerce.h"
+#include "parser/parse_oper.h"
+#include "nodes/makefuncs.h"
 #include "nodes/nodes.h"
 #include "nodes/nodeFuncs.h"
+#include "nodes/supportnodes.h"
+#include "optimizer/optimizer.h"
 #include "executor/executor.h"
 #include "utils/acl.h"
+#include "utils/array.h"
 #include "utils/builtins.h"
 #include "utils/datum.h"
 #include "executor/cypher_utils.h"
@@ -4943,11 +4949,11 @@ Datum agtype_access_slice(PG_FUNCTION_ARGS)
     PG_RETURN_POINTER(agt_result);
 }
 
-PG_FUNCTION_INFO_V1(agtype_in_operator);
 /*
- * Execute function for IN operator
+ * Evaluate IN with SQL boolean and NULL results. The agtype variant below
+ * uses the same comparison and NULL handling as the predicate variant.
  */
-Datum agtype_in_operator(PG_FUNCTION_ARGS)
+static Datum agtype_in_bool(FunctionCallInfo fcinfo)
 {
     agtype *agt_arg, *agt_item;
     agtype_iterator *it_array, *it_item;
@@ -5088,7 +5094,136 @@ Datum agtype_in_operator(PG_FUNCTION_ARGS)
         }
     }
 
-    return boolean_to_agtype(result);
+    PG_RETURN_BOOL(result);
+}
+
+PG_FUNCTION_INFO_V1(agtype_in_operator);
+
+Datum agtype_in_operator(PG_FUNCTION_ARGS)
+{
+    Datum result = agtype_in_bool(fcinfo);
+
+    if (fcinfo->isnull)
+        PG_RETURN_NULL();
+
+    return boolean_to_agtype(DatumGetBool(result));
+}
+
+PG_FUNCTION_INFO_V1(agtype_in_predicate);
+
+Datum agtype_in_predicate(PG_FUNCTION_ARGS)
+{
+    return agtype_in_bool(fcinfo);
+}
+
+/*
+ * Build an index condition for a list that was folded to a constant.
+ * Keep this limited to simple scalar search keys. In particular, mixed
+ * numeric representations can compare equal in the B-tree, even though IN
+ * distinguishes them. Do not put them together in a B-tree search array.
+ */
+static ScalarArrayOpExpr *agtype_in_index_clause(List *args)
+{
+    Node *list = linitial(args);
+    Node *item = lsecond(args);
+    Const *list_const;
+    agtype *list_value;
+    agtype_iterator *iter;
+    agtype_value elem;
+    Datum *values;
+    int count = 0;
+    Oid agtype_oid = AGTYPEOID;
+    ArrayType *array;
+    Const *array_const;
+
+    if (!IsA(list, Const) || exprType(item) != agtype_oid)
+        return NULL;
+
+    list_const = (Const *) list;
+    if (list_const->consttype != agtype_oid || list_const->constisnull)
+        return NULL;
+
+    list_value = DATUM_GET_AGTYPE_P(list_const->constvalue);
+    if (AGT_ROOT_IS_BINARY(list_value) || !AGT_ROOT_IS_ARRAY(list_value) ||
+        AGT_ROOT_IS_SCALAR(list_value) || AGT_ROOT_COUNT(list_value) == 0)
+        return NULL;
+
+    values = palloc_array(Datum, AGT_ROOT_COUNT(list_value));
+    iter = agtype_iterator_init(&list_value->root);
+    agtype_iterator_next(&iter, &elem, true);
+    while (agtype_iterator_next(&iter, &elem, true) == WAGT_ELEM)
+    {
+        if (elem.type == AGTV_NULL)
+            continue;
+
+        if (elem.type != AGTV_INTEGER && elem.type != AGTV_STRING &&
+            elem.type != AGTV_BOOL)
+            return NULL;
+
+        values[count++] = PointerGetDatum(agtype_value_to_agtype(&elem));
+    }
+    if (count == 0)
+        return NULL;
+
+    array = construct_array(values, count, agtype_oid, -1, false, TYPALIGN_INT);
+    array_const = makeConst(AGTYPEARRAYOID, -1, InvalidOid, -1,
+                            PointerGetDatum(array), false, false);
+
+    return (ScalarArrayOpExpr *) make_scalar_array_op(NULL,
+                list_make2(makeString("ag_catalog"), makeString("=")), true,
+                item, (Node *) array_const, -1);
+}
+
+PG_FUNCTION_INFO_V1(agtype_in_predicate_support);
+
+Datum agtype_in_predicate_support(PG_FUNCTION_ARGS)
+{
+    Node *request = (Node *) PG_GETARG_POINTER(0);
+
+    if (IsA(request, SupportRequestIndexCondition))
+    {
+        SupportRequestIndexCondition *req =
+            (SupportRequestIndexCondition *) request;
+        FuncExpr *call = castNode(FuncExpr, req->node);
+        ScalarArrayOpExpr *clause;
+        Oid opfamily;
+
+        if (req->indexarg != 1 || req->index->relam != BTREE_AM_OID)
+            PG_RETURN_POINTER(NULL);
+
+        opfamily = get_opfamily_oid(BTREE_AM_OID,
+                  list_make2(makeString("ag_catalog"),
+                             makeString("agtype_ops_btree")), true);
+        if (req->opfamily != opfamily)
+            PG_RETURN_POINTER(NULL);
+
+        clause = agtype_in_index_clause(call->args);
+        if (clause == NULL || !op_in_opfamily(clause->opno, req->opfamily))
+            PG_RETURN_POINTER(NULL);
+
+        /*
+         * For example, the B-tree can find a float key when looking up an
+         * integer. The original IN must still check the candidate's type.
+         */
+        req->lossy = true;
+        PG_RETURN_POINTER(list_make1(clause));
+    }
+    if (IsA(request, SupportRequestSelectivity))
+    {
+        SupportRequestSelectivity *req = (SupportRequestSelectivity *) request;
+        ScalarArrayOpExpr *clause = agtype_in_index_clause(req->args);
+
+        if (clause == NULL)
+            PG_RETURN_POINTER(NULL);
+
+        /* Use the indexable predicate's selectivity as an upper estimate. */
+        req->selectivity = clause_selectivity(req->root, (Node *) clause,
+                                             req->varRelid, req->jointype,
+                                             req->sjinfo);
+        PG_RETURN_POINTER(req);
+    }
+
+    PG_RETURN_POINTER(NULL);
 }
 
 PG_FUNCTION_INFO_V1(agtype_string_match_starts_with);
