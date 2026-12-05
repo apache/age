@@ -1298,8 +1298,12 @@ static void load_vertex_hashtable(GRAPH_global_context *ggctx)
             scan_desc = table_beginscan(graph_vertex_label, snapshot, 0, NULL);
             /* get the tupdesc - we don't need to release this one */
             tupdesc = RelationGetDescr(graph_vertex_label);
-            /* bail if the number of columns differs */
-            if (tupdesc->natts != 2)
+            /*
+             * Bail if the label is missing its id or properties column. A
+             * label table may carry extra user columns (generated or plain)
+             * after these; column_get_datum checks each one we read.
+             */
+            if (tupdesc->natts < 2)
             {
                 ereport(ERROR,
                         (errcode(ERRCODE_UNDEFINED_TABLE),
@@ -1452,8 +1456,11 @@ static void load_edge_hashtable(GRAPH_global_context *ggctx)
             scan_desc = table_beginscan(graph_edge_label, snapshot, 0, NULL);
             /* get the tupdesc - we don't need to release this one */
             tupdesc = RelationGetDescr(graph_edge_label);
-            /* bail if the number of columns differs */
-            if (tupdesc->natts != 4)
+            /*
+             * Bail if the label is missing any of its id, start_id, end_id or
+             * properties columns. Extra user columns after them are allowed.
+             */
+            if (tupdesc->natts < 4)
             {
                 ereport(ERROR,
                         (errcode(ERRCODE_UNDEFINED_TABLE),

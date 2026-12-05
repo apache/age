@@ -6250,8 +6250,11 @@ static Datum get_vertex(const char *graph, const char *vertex_label,
 
     /* get the tupdesc - we don't need to release this one */
     tupdesc = RelationGetDescr(graph_vertex_label);
-    /* bail if the number of columns differs */
-    if (tupdesc->natts != 2)
+    /*
+     * Bail if the label is missing its id or properties column. Extra user
+     * columns (generated or plain) after them are allowed.
+     */
+    if (tupdesc->natts < 2)
         ereport(ERROR,
                 (errcode(ERRCODE_UNDEFINED_TABLE),
                  errmsg("Invalid number of attributes for %s.%s", graph,
