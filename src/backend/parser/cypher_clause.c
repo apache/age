@@ -9102,15 +9102,11 @@ transform_merge_cypher_edge(cypher_parsestate *cpstate, List **target_list,
     label_relation = parserOpenTable(&cpstate->pstate, rv, RowExclusiveLock);
 
     /*
-     * TODO
-     * It is possible for a vertex label to be retrieved, instead of an edge,
-     * due to the above logic. So, we need to check if it is a vertex label.
-     * This whole section needs to be fixed because it could be a relation that
-     * isn't either and has the correct number of columns. However, for now,
-     * we just check the number of columns.
+     * The label may already exist as a vertex label. Check its kind in
+     * ag_label rather than counting columns: a label table can carry extra
+     * user columns, so its column count does not tell vertex from edge.
      */
-    /* TODO temporarily hardcoded */
-    if (label_relation->rd_att->natts == 2)
+    if (get_label_kind(edge->label, cpstate->graph_oid) == LABEL_KIND_VERTEX)
     {
         ereport(ERROR, (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
                         errmsg("Expecting edge label, found existing vertex label"),
@@ -9240,15 +9236,11 @@ transform_merge_cypher_node(cypher_parsestate *cpstate, List **target_list,
     label_relation = parserOpenTable(&cpstate->pstate, rv, RowExclusiveLock);
 
     /*
-     * TODO
-     * It is possible for an edge label to be retrieved, instead of a vertex,
-     * due to the above logic. So, we need to check if it is an edge label.
-     * This whole section needs to be fixed because it could be a relation that
-     * isn't either and has the correct number of columns. However, for now,
-     * we just check the number of columns.
+     * The label may already exist as an edge label. Check its kind in
+     * ag_label rather than counting columns: a label table can carry extra
+     * user columns, so its column count does not tell vertex from edge.
      */
-     /* TODO temporarily hardcoded */
-    if (label_relation->rd_att->natts == 4)
+    if (get_label_kind(node->label, cpstate->graph_oid) == LABEL_KIND_EDGE)
     {
         ereport(ERROR, (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
                         errmsg("Expecting vertex label, found existing edge label"),

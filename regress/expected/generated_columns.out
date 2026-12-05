@@ -204,16 +204,137 @@ FROM generated_columns."T";
 (1 row)
 
 --
+-- Issue #2583: reads must accept extra label columns too.
+--
+-- The VLE global graph loader and get_vertex() (used by startNode/endNode)
+-- required a vertex table to have exactly 2 columns and an edge table exactly
+-- 4, so once #2450 let rows land in such labels, reading them failed with
+-- "Invalid number of attributes". MERGE told vertex from edge labels by column
+-- count, so a vertex label with two extra columns was taken for an edge label.
+--
+SELECT create_vlabel('generated_columns', 'VleProduct');
+NOTICE:  VLabel "VleProduct" has been created
+ create_vlabel 
+---------------
+ 
+(1 row)
+
+SELECT create_elabel('generated_columns', 'VleHave');
+NOTICE:  ELabel "VleHave" has been created
+ create_elabel 
+---------------
+ 
+(1 row)
+
+ALTER TABLE generated_columns."VleProduct"
+    ADD COLUMN category varchar(25)
+    GENERATED ALWAYS AS (agtype_access_operator(properties, '"category"')) STORED;
+ALTER TABLE generated_columns."VleHave"
+    ADD COLUMN note text;
+SELECT * FROM cypher('generated_columns', $$
+    CREATE (p1:VleProduct {category: 'device', type: 'D123', version: 1})
+    CREATE (p2:VleProduct {category: 'cpu', type: 'I123', version: 1})
+    CREATE (p3:VleProduct {category: 'chip', type: 'C123', version: 1})
+    CREATE (p1)-[:VleHave]->(p2)
+    CREATE (p2)-[:VleHave]->(p3)
+$$) AS (a agtype);
+ a 
+---
+(0 rows)
+
+-- the query from the issue
+SELECT * FROM cypher('generated_columns', $$
+    MATCH (:VleProduct {category: 'device', type: 'D123', version: 1})
+          -[:VleHave*1..]->(product:VleProduct)
+    RETURN product.type ORDER BY product.type
+$$) AS (type agtype);
+  type  
+--------
+ "C123"
+ "I123"
+(2 rows)
+
+-- zero-hop lower bound includes the start vertex
+SELECT * FROM cypher('generated_columns', $$
+    MATCH (:VleProduct {type: 'D123'})-[:VleHave*0..]->(p:VleProduct)
+    RETURN p.type ORDER BY p.type
+$$) AS (type agtype);
+  type  
+--------
+ "C123"
+ "D123"
+ "I123"
+(3 rows)
+
+-- path length through a VLE
+SELECT * FROM cypher('generated_columns', $$
+    MATCH p = (:VleProduct {type: 'D123'})-[:VleHave*]->(:VleProduct {type: 'C123'})
+    RETURN length(p)
+$$) AS (len agtype);
+ len 
+-----
+ 2
+(1 row)
+
+-- startNode/endNode go through get_vertex()
+SELECT * FROM cypher('generated_columns', $$
+    MATCH ()-[e:VleHave]->()
+    RETURN startNode(e).type, endNode(e).type ORDER BY startNode(e).type
+$$) AS (s agtype, e agtype);
+   s    |   e    
+--------+--------
+ "D123" | "I123"
+ "I123" | "C123"
+(2 rows)
+
+-- a vertex label with four columns is still a vertex label to MERGE
+ALTER TABLE generated_columns."VleProduct" ADD COLUMN extra int;
+SELECT * FROM cypher('generated_columns', $$
+    MERGE (p:VleProduct {category: 'gpu', type: 'G123', version: 1})
+    RETURN p.type
+$$) AS (type agtype);
+  type  
+--------
+ "G123"
+(1 row)
+
+SELECT category FROM generated_columns."VleProduct" ORDER BY category;
+ category 
+----------
+ "chip"
+ "cpu"
+ "device"
+ "gpu"
+(4 rows)
+
+-- MERGE still rejects a label of the wrong kind
+SELECT * FROM cypher('generated_columns', $$
+    MERGE (p:VleHave {x: 1})
+    RETURN p
+$$) AS (p agtype);
+ERROR:  Expecting vertex label, found existing edge label
+LINE 2:     MERGE (p:VleHave {x: 1})
+                   ^
+SELECT * FROM cypher('generated_columns', $$
+    MERGE (:VleProduct {type: 'D123'})-[e:VleProduct]->(:VleProduct {type: 'C123'})
+    RETURN e
+$$) AS (e agtype);
+ERROR:  Expecting edge label, found existing vertex label
+LINE 2:     MERGE (:VleProduct {type: 'D123'})-[e:VleProduct]->(:Vle...
+                                               ^
+--
 -- Cleanup
 --
 SELECT drop_graph('generated_columns', true);
-NOTICE:  drop cascades to 6 other objects
+NOTICE:  drop cascades to 8 other objects
 DETAIL:  drop cascades to table generated_columns._ag_label_vertex
 drop cascades to table generated_columns._ag_label_edge
 drop cascades to table generated_columns."Product"
 drop cascades to table generated_columns."REL"
 drop cascades to table generated_columns."Plain"
 drop cascades to table generated_columns."T"
+drop cascades to table generated_columns."VleProduct"
+drop cascades to table generated_columns."VleHave"
 NOTICE:  graph "generated_columns" has been dropped
  drop_graph 
 ------------
