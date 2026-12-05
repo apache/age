@@ -124,6 +124,75 @@ SELECT tbl = 'generated_columns."T"'::regclass::oid AS tableoid_ok
 FROM generated_columns."T";
 
 --
+-- Issue #2583: reads must accept extra label columns too.
+--
+-- The VLE global graph loader and get_vertex() (used by startNode/endNode)
+-- required a vertex table to have exactly 2 columns and an edge table exactly
+-- 4, so once #2450 let rows land in such labels, reading them failed with
+-- "Invalid number of attributes". MERGE told vertex from edge labels by column
+-- count, so a vertex label with two extra columns was taken for an edge label.
+--
+SELECT create_vlabel('generated_columns', 'VleProduct');
+SELECT create_elabel('generated_columns', 'VleHave');
+ALTER TABLE generated_columns."VleProduct"
+    ADD COLUMN category varchar(25)
+    GENERATED ALWAYS AS (agtype_access_operator(properties, '"category"')) STORED;
+ALTER TABLE generated_columns."VleHave"
+    ADD COLUMN note text;
+
+SELECT * FROM cypher('generated_columns', $$
+    CREATE (p1:VleProduct {category: 'device', type: 'D123', version: 1})
+    CREATE (p2:VleProduct {category: 'cpu', type: 'I123', version: 1})
+    CREATE (p3:VleProduct {category: 'chip', type: 'C123', version: 1})
+    CREATE (p1)-[:VleHave]->(p2)
+    CREATE (p2)-[:VleHave]->(p3)
+$$) AS (a agtype);
+
+-- the query from the issue
+SELECT * FROM cypher('generated_columns', $$
+    MATCH (:VleProduct {category: 'device', type: 'D123', version: 1})
+          -[:VleHave*1..]->(product:VleProduct)
+    RETURN product.type ORDER BY product.type
+$$) AS (type agtype);
+
+-- zero-hop lower bound includes the start vertex
+SELECT * FROM cypher('generated_columns', $$
+    MATCH (:VleProduct {type: 'D123'})-[:VleHave*0..]->(p:VleProduct)
+    RETURN p.type ORDER BY p.type
+$$) AS (type agtype);
+
+-- path length through a VLE
+SELECT * FROM cypher('generated_columns', $$
+    MATCH p = (:VleProduct {type: 'D123'})-[:VleHave*]->(:VleProduct {type: 'C123'})
+    RETURN length(p)
+$$) AS (len agtype);
+
+-- startNode/endNode go through get_vertex()
+SELECT * FROM cypher('generated_columns', $$
+    MATCH ()-[e:VleHave]->()
+    RETURN startNode(e).type, endNode(e).type ORDER BY startNode(e).type
+$$) AS (s agtype, e agtype);
+
+-- a vertex label with four columns is still a vertex label to MERGE
+ALTER TABLE generated_columns."VleProduct" ADD COLUMN extra int;
+SELECT * FROM cypher('generated_columns', $$
+    MERGE (p:VleProduct {category: 'gpu', type: 'G123', version: 1})
+    RETURN p.type
+$$) AS (type agtype);
+
+SELECT category FROM generated_columns."VleProduct" ORDER BY category;
+
+-- MERGE still rejects a label of the wrong kind
+SELECT * FROM cypher('generated_columns', $$
+    MERGE (p:VleHave {x: 1})
+    RETURN p
+$$) AS (p agtype);
+SELECT * FROM cypher('generated_columns', $$
+    MERGE (:VleProduct {type: 'D123'})-[e:VleProduct]->(:VleProduct {type: 'C123'})
+    RETURN e
+$$) AS (e agtype);
+
+--
 -- Cleanup
 --
 SELECT drop_graph('generated_columns', true);
