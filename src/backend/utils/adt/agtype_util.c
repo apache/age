@@ -2309,20 +2309,14 @@ int compare_agtype_scalar_values(agtype_value *a, agtype_value *b)
                                    a->type)));
         }
     }
-    /* check for integer compared to float */
-    if (a->type == AGTV_INTEGER && b->type == AGTV_FLOAT)
-    {
-        return compare_two_floats_orderability((float8)a->val.int_value,
-                                               b->val.float_value);
-    }
-    /* check for float compared to integer */
-    if (a->type == AGTV_FLOAT && b->type == AGTV_INTEGER)
-    {
-        return compare_two_floats_orderability(a->val.float_value,
-                                               (float8)b->val.int_value);
-    }
-    /* check for integer or float compared to numeric */
-    if (is_numeric_result(a, b))
+    /*
+     * Compare integer and float through numeric to preserve the full int64
+     * precision. Casting the integer to float8 can round distinct int64
+     * values to the same float8.
+     */
+    if (is_numeric_result(a, b) ||
+        (a->type == AGTV_INTEGER && b->type == AGTV_FLOAT) ||
+        (a->type == AGTV_FLOAT && b->type == AGTV_INTEGER))
     {
         Datum numd, lhsd, rhsd;
 
