@@ -284,6 +284,20 @@ SELECT * FROM cypher('expr', $$
 RETURN 1 = 1.0
 $$) AS r(result boolean);
 
+\pset tuples_only on
+SELECT * FROM cypher('expr', $$
+RETURN 9007199254740993 = 9007199254740992.0
+$$) AS r(result agtype);
+
+SELECT * FROM cypher('expr', $$
+RETURN 9007199254740993 > 9007199254740992.0
+$$) AS r(result agtype);
+
+SELECT * FROM cypher('expr', $$
+RETURN 9007199254740992.0 < 9007199254740993
+$$) AS r(result agtype);
+\pset tuples_only off
+
 SELECT * FROM cypher('expr', $$
 RETURN 1 > -1.0
 $$) AS r(result boolean);
