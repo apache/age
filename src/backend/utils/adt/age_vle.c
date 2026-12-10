@@ -639,6 +639,14 @@ static VLE_local_context *build_local_vle_context(FunctionCallInfo fcinfo,
     Oid graph_oid = InvalidOid;
     int64 vle_grammar_node_id = 0;
     bool use_cache = false;
+    ReturnSetInfo *rsinfo = (ReturnSetInfo *) fcinfo->resultinfo;
+    MemoryContext query_owner = NULL;
+
+    /* the graph context stays pinned for the rest of this query */
+    if (rsinfo != NULL && IsA(rsinfo, ReturnSetInfo) && rsinfo->econtext != NULL)
+    {
+        query_owner = rsinfo->econtext->ecxt_per_query_memory;
+    }
 
     /*
      * Get the VLE grammar node id, if it exists. Remember, we overload the
@@ -667,6 +675,8 @@ static VLE_local_context *build_local_vle_context(FunctionCallInfo fcinfo,
          * to objects already in the proper context or primitive types that will
          * be stored in that context since the memory is allocated there.
          */
+
+        pin_GRAPH_global_context(vlelctx->ggctx, query_owner, fcinfo->flinfo);
 
         /* get and update the start vertex id */
         if (PG_ARGISNULL(1) || is_agtype_null(AG_GET_ARG_AGTYPE_P(1)))
@@ -758,10 +768,25 @@ static VLE_local_context *build_local_vle_context(FunctionCallInfo fcinfo,
     graph_oid = get_graph_oid(graph_name);
 
     /*
-     * Create or retrieve the GRAPH global context for this graph. This function
-     * will also purge off invalidated contexts.
+     * Create or retrieve the GRAPH global context for this graph and pin it
+     * for this query. This function will also purge off invalidated contexts.
+     * The function's FmgrInfo identifies this traversal within the query; it
+     * stays the same when the traversal is evaluated again for another row.
     */
-    ggctx = manage_GRAPH_global_contexts(graph_name, graph_oid);
+    ggctx = acquire_GRAPH_global_context(graph_name, graph_oid, query_owner,
+                                         fcinfo->flinfo);
+
+    /*
+     * The graph can have no vertices the caller may see, for example when
+     * row-level security hides all of them. There is nothing to traverse,
+     * so there are no paths.
+     */
+    if (peek_stack_head(get_graph_vertices(ggctx)) == NULL)
+    {
+        pfree_if_not_null(graph_name);
+        MemoryContextSwitchTo(oldctx);
+        return NULL;
+    }
 
     /* allocate and initialize local VLE context */
     vlelctx = palloc0(sizeof(VLE_local_context));
@@ -785,11 +810,6 @@ static VLE_local_context *build_local_vle_context(FunctionCallInfo fcinfo,
     /* initialize the next vertex, in this case the first */
     vlelctx->next_vertex = peek_stack_head(get_graph_vertices(ggctx));
 
-    /* if there isn't one, the graph is empty */
-    if (vlelctx->next_vertex == NULL)
-    {
-        elog(ERROR, "age_vle: empty graph");
-    }
     /*
      * Get the start vertex id - this is an optional parameter and determines
      * which path function is used. If a start vertex isn't provided, we
@@ -1754,14 +1774,19 @@ static agtype_value *build_edge_list(VLE_path_container *vpc)
     /* get the graph_oid */
     graph_oid = vpc->graph_oid;
 
-    /* get the GRAPH global context for this graph */
-    ggctx = find_GRAPH_global_context(graph_oid);
-    /* verify we got a global context */
-    Assert(ggctx != NULL);
-
     /* get the graphid_array and size */
     graphid_array = GET_GRAPHID_ARRAY_FROM_CONTAINER(vpc);
     graphid_array_size = vpc->graphid_array_size;
+
+    /* get a GRAPH global context that holds every entity of this path */
+    ggctx = find_GRAPH_global_context_for_path(graph_oid, graphid_array,
+                                               graphid_array_size);
+    if (ggctx == NULL)
+    {
+        ereport(ERROR,
+                (errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+                 errmsg("graph data for the referenced VLE path is not available")));
+    }
 
     /* initialize our agtype array */
     MemSet(&edges_result, 0, sizeof(agtype_in_state));
@@ -1778,6 +1803,7 @@ static agtype_value *build_edge_list(VLE_path_container *vpc)
         ee = get_edge_entry(ggctx, graphid_array[index]);
         /* get the label name from the oid */
         label_name = get_rel_name(get_edge_entry_label_table_oid(ee));
+        label_name = get_display_label_name(label_name);
         /* reconstruct the edge */
         agtv_edge = agtype_value_build_edge(get_edge_entry_id(ee), label_name,
                                             get_edge_entry_end_vertex_id(ee),
@@ -1818,14 +1844,19 @@ static agtype_value *build_path(VLE_path_container *vpc)
     /* get the graph_oid */
     graph_oid = vpc->graph_oid;
 
-    /* get the GRAPH global context for this graph */
-    ggctx = find_GRAPH_global_context(graph_oid);
-    /* verify we got a global context */
-    Assert(ggctx != NULL);
-
     /* get the graphid_array and size */
     graphid_array = GET_GRAPHID_ARRAY_FROM_CONTAINER(vpc);
     graphid_array_size = vpc->graphid_array_size;
+
+    /* get a GRAPH global context that holds every entity of this path */
+    ggctx = find_GRAPH_global_context_for_path(graph_oid, graphid_array,
+                                               graphid_array_size);
+    if (ggctx == NULL)
+    {
+        ereport(ERROR,
+                (errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+                 errmsg("graph data for the referenced VLE path is not available")));
+    }
 
     /* initialize our agtype array */
     MemSet(&path_result, 0, sizeof(agtype_in_state));
@@ -1844,6 +1875,7 @@ static agtype_value *build_path(VLE_path_container *vpc)
         ve = get_vertex_entry(ggctx, graphid_array[index]);
         /* get the label name from the oid */
         label_name = get_rel_name(get_vertex_entry_label_table_oid(ve));
+        label_name = get_display_label_name(label_name);
         /* reconstruct the vertex */
         agtv_vertex = agtype_value_build_vertex(get_vertex_entry_id(ve),
                                                 label_name,
@@ -1865,6 +1897,7 @@ static agtype_value *build_path(VLE_path_container *vpc)
         ee = get_edge_entry(ggctx, graphid_array[index+1]);
         /* get the label name from the oid */
         label_name = get_rel_name(get_edge_entry_label_table_oid(ee));
+        label_name = get_display_label_name(label_name);
         /* reconstruct the edge */
         agtv_edge = agtype_value_build_edge(get_edge_entry_id(ee), label_name,
                                             get_edge_entry_end_vertex_id(ee),
@@ -1942,7 +1975,8 @@ Datum age_vle(PG_FUNCTION_ARGS)
         /* all of these arguments need to be non NULL */
         if (PG_ARGISNULL(0) || /* graph name */
             PG_ARGISNULL(3) || /* edge prototype */
-            PG_ARGISNULL(6))   /* direction */
+            PG_ARGISNULL(6) || /* direction */
+            (PG_NARGS() == 8 && PG_ARGISNULL(7))) /* VLE grammar node id */
         {
              ereport(ERROR,
                 (errcode(ERRCODE_INVALID_PARAMETER_VALUE),

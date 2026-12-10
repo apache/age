@@ -34,6 +34,13 @@
  *
  * Note: This structure is only useful for paths when stored in a dynamic
  *       array.
+ *
+ * Note: id, start_id and end_id hold graphid values, never Datums. They are
+ *       converted with GRAPHID_GET_DATUM/DATUM_GET_GRAPHID where they meet a
+ *       Datum. On a 64-bit build the two are the same bits, but with
+ *       SIZEOF_DATUM=4 a graphid Datum is a pointer, and storing it here (or
+ *       reading a graphid stored here as a Datum) writes edges with
+ *       start_id/end_id from whatever that address holds.
  */
 typedef struct path_entry
 {
@@ -97,6 +104,8 @@ static bool compare_2_paths(path_entry **lhs, path_entry **rhs,
 static path_entry **find_duplicate_path(CustomScanState *node,
                                         path_entry **path_array);
 static void free_path_entry_array(path_entry **path_array, int length);
+static void preserve_path_properties(path_entry **path_array, int length,
+                                     MemoryContext memory_context);
 
 /*
  * Initializes the MERGE Execution Node at the beginning of the execution
@@ -426,6 +435,35 @@ static void free_path_entry_array(path_entry **path_array, int length)
     {
         pfree_if_not_null(path_array[index]);
     }
+
+    /* free up the array container */
+    pfree_if_not_null(path_array);
+}
+
+/*
+ * Copy new-entity properties into created_paths_list's memory context.
+ * prebuild_path() evaluates these Datums in the per-row expression context,
+ * but created_paths_list is retained until node shutdown.
+ */
+static void preserve_path_properties(path_entry **path_array, int length,
+                                     MemoryContext memory_context)
+{
+    MemoryContext old_context;
+    int index;
+
+    old_context = MemoryContextSwitchTo(memory_context);
+
+    for (index = 0; index < length; index++)
+    {
+        path_entry *entry = path_array[index];
+
+        if (!entry->actual && !entry->prop_isNull)
+        {
+            entry->prop = datumCopy(entry->prop, false, -1);
+        }
+    }
+
+    MemoryContextSwitchTo(old_context);
 }
 
 /*
@@ -690,6 +728,10 @@ static TupleTableSlot *exec_cypher_merge(CustomScanState *node)
                 TupleTableSlot *projected;
                 HeapTuple htup;
 
+                /* Release scratch retained by the preceding input row. */
+                ResetExprContext(econtext);
+                ResetPerTupleExprContext(estate);
+
                 /* Process the subtree first */
                 Decrement_Estate_CommandId(estate)
                 slot = ExecProcNode(node->ss.ps.lefttree);
@@ -737,6 +779,9 @@ static TupleTableSlot *exec_cypher_merge(CustomScanState *node)
                         created_path *new_path =
                             palloc0(sizeof(created_path));
 
+                        preserve_path_properties(
+                            prebuilt_path_array, path_length,
+                            estate->es_query_cxt);
                         new_path->next = css->created_paths_list;
                         new_path->entry = prebuilt_path_array;
                         css->created_paths_list = new_path;
@@ -795,6 +840,10 @@ static TupleTableSlot *exec_cypher_merge(CustomScanState *node)
          */
         do
         {
+            /* Release scratch retained by the preceding input row. */
+            ResetExprContext(econtext);
+            ResetPerTupleExprContext(estate);
+
             /* Process the subtree first */
             Decrement_Estate_CommandId(estate)
             slot = ExecProcNode(node->ss.ps.lefttree);
@@ -837,6 +886,8 @@ static TupleTableSlot *exec_cypher_merge(CustomScanState *node)
                 {
                     created_path *new_path = palloc0(sizeof(created_path));
 
+                    preserve_path_properties(prebuilt_path_array, path_length,
+                                             estate->es_query_cxt);
                     new_path->next = css->created_paths_list;
                     new_path->entry = prebuilt_path_array;
                     css->created_paths_list = new_path;
@@ -912,6 +963,8 @@ static TupleTableSlot *exec_cypher_merge(CustomScanState *node)
          * Process the subtree. The subtree will only consist of the MERGE
          * path.
          */
+        ResetExprContext(econtext);
+        ResetPerTupleExprContext(estate);
         Decrement_Estate_CommandId(estate)
         slot = ExecProcNode(node->ss.ps.lefttree);
         Increment_Estate_CommandId(estate)
@@ -1084,9 +1137,6 @@ static void end_cypher_merge(CustomScanState *node)
         /* free up the path array elements */
         free_path_entry_array(entry, path_length);
 
-        /* free up the array container */
-        pfree_if_not_null(entry);
-
         /* free up the created_path container */
         pfree_if_not_null(css->created_paths_list);
 
@@ -1227,8 +1277,9 @@ static Datum merge_vertex(cypher_merge_custom_scan_state *css,
             path_array != NULL &&
             path_array[path_index] != NULL)
         {
-            id = path_array[path_index]->id;
             isNull = path_array[path_index]->id_isNull;
+            id = isNull ? (Datum) 0 :
+                          GRAPHID_GET_DATUM(path_array[path_index]->id);
         }
         /*
          * Otherwise, we need to retrieve the vertex normally and store its
@@ -1242,7 +1293,8 @@ static Datum merge_vertex(cypher_merge_custom_scan_state *css,
             if (path_array != NULL && path_array[path_index] != NULL)
             {
                 /* store it */
-                path_array[path_index]->id = id;
+                path_array[path_index]->id = isNull ? 0 :
+                                                      DATUM_GET_GRAPHID(id);
                 path_array[path_index]->id_isNull = isNull;
             }
         }
@@ -1379,7 +1431,7 @@ static Datum merge_vertex(cypher_merge_custom_scan_state *css,
     else if (path_array != NULL && path_array[path_index] != NULL)
     {
         /* retrieve the id of the vertex */
-        id = path_array[path_index]->id;
+        id = GRAPHID_GET_DATUM(path_array[path_index]->id);
 
         /*
          * Add the Datum to the list of entities for creating the path variable
@@ -1563,10 +1615,11 @@ static void merge_edge(cypher_merge_custom_scan_state *css,
         path_array != NULL &&
         path_array[path_index] != NULL)
     {
-        id = path_array[path_index]->id;
         isNull = path_array[path_index]->id_isNull;
-        start_id = path_array[path_index]->start_id;
-        end_id = path_array[path_index]->end_id;
+        id = isNull ? (Datum) 0 :
+                      GRAPHID_GET_DATUM(path_array[path_index]->id);
+        start_id = GRAPHID_GET_DATUM(path_array[path_index]->start_id);
+        end_id = GRAPHID_GET_DATUM(path_array[path_index]->end_id);
     }
     /*
      * Otherwise, we need to get the edge's ID and store its unique values if
@@ -1580,10 +1633,10 @@ static void merge_edge(cypher_merge_custom_scan_state *css,
         if (path_array != NULL && path_array[path_index] != NULL)
         {
             /* store it */
-            path_array[path_index]->id = id;
+            path_array[path_index]->id = isNull ? 0 : DATUM_GET_GRAPHID(id);
             path_array[path_index]->id_isNull = isNull;
-            path_array[path_index]->start_id = start_id;
-            path_array[path_index]->end_id = end_id;
+            path_array[path_index]->start_id = DATUM_GET_GRAPHID(start_id);
+            path_array[path_index]->end_id = DATUM_GET_GRAPHID(end_id);
         }
     }
     else
