@@ -2159,6 +2159,34 @@ $$) AS (results agtype);
 SELECT * FROM age_replace('', '', '');
 SELECT * FROM age_replace('Hello', 'Hello', '');
 SELECT * FROM age_replace('', 'Hello', 'Mellow');
+-- an empty search string matches at every character boundary, so the
+-- replacement is inserted before, between, and after the characters
+SELECT * FROM cypher('expr', $$
+    RETURN replace("a", "", "x")
+$$) AS (results agtype);
+SELECT * FROM cypher('expr', $$
+    RETURN replace("ab", "", "x")
+$$) AS (results agtype);
+SELECT * FROM cypher('expr', $$
+    RETURN replace("ab", "", "")
+$$) AS (results agtype);
+SELECT * FROM age_replace('a', '', 'x');
+SELECT * FROM age_replace('ab', '', 'x');
+-- multibyte characters are bounded as whole characters
+SELECT * FROM cypher('expr', $$
+    RETURN replace("甲乙", "", "-")
+$$) AS (results agtype);
+SELECT * FROM cypher('expr', $$
+    RETURN replace("ab", "", "甲")
+$$) AS (results agtype);
+SELECT * FROM cypher('expr', $$
+    RETURN replace("甲", "", "x")
+$$) AS (results agtype);
+-- an empty string has no characters to bound and is returned unchanged
+SELECT * FROM cypher('expr', $$
+    RETURN replace("", "", "x")
+$$) AS (results agtype);
+SELECT * FROM age_replace('', '', 'x');
 -- should return null
 SELECT * FROM cypher('expr', $$
     RETURN replace(null, null, null)
