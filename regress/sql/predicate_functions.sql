@@ -378,6 +378,44 @@ SELECT * FROM cypher('predicate_functions', $$
 $$) AS (result agtype);
 
 --
+-- Issue 2624: predicate functions in a MATCH WHERE clause over a list of
+-- edges or vertices bound by the pattern
+--
+SELECT * FROM cypher('predicate_functions', $$
+    CREATE (:A {x: 1})-[:E {id: 1}]->(:B {x: 2})-[:E {id: 2}]->(:C {x: 3})
+$$) AS (result agtype);
+
+SELECT * FROM cypher('predicate_functions', $$
+    MATCH (:A {x: 1})-[e:E*0..1]->(m) WHERE all(x IN e WHERE x.id > 0)
+    RETURN m.x ORDER BY m.x
+$$) AS (result agtype);
+
+SELECT * FROM cypher('predicate_functions', $$
+    MATCH (:A)-[e:E*1..2]->(m) WHERE any(x IN e WHERE x.id = 2)
+    RETURN m.x ORDER BY m.x
+$$) AS (result agtype);
+
+SELECT * FROM cypher('predicate_functions', $$
+    MATCH (:A)-[e:E*1..2]->(m) WHERE none(x IN e WHERE x.id = 2)
+    RETURN m.x ORDER BY m.x
+$$) AS (result agtype);
+
+SELECT * FROM cypher('predicate_functions', $$
+    MATCH (:A)-[e:E*0..2]->(m) WHERE single(x IN e WHERE x.id > 0)
+    RETURN m.x ORDER BY m.x
+$$) AS (result agtype);
+
+SELECT * FROM cypher('predicate_functions', $$
+    MATCH p=(:A)-[:E*1..2]->(m) WHERE all(n IN nodes(p) WHERE n.x < 3)
+    RETURN m.x ORDER BY m.x
+$$) AS (result agtype);
+
+SELECT * FROM cypher('predicate_functions', $$
+    MATCH (a:A)-[:E]->(b) WHERE any(n IN [a, b] WHERE n.x = 2)
+    RETURN b.x
+$$) AS (result agtype);
+
+--
 -- Cleanup
 --
 SELECT * FROM drop_graph('predicate_functions', true);
