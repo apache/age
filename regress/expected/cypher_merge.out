@@ -2345,8 +2345,107 @@ SELECT * FROM cypher('merge_actions', $$ MATCH (n) DETACH DELETE n $$) AS (a agt
 (0 rows)
 
 --
+-- Issue 2621 - MERGE of a self-loop on a variable bound by a previous clause
+--              fails with "multiple labels for variable"
+--
+SELECT * FROM create_graph('issue_2621');
+NOTICE:  graph "issue_2621" has been created
+ create_graph 
+--------------
+ 
+(1 row)
+
+SELECT * FROM cypher('issue_2621', $$ CREATE ({k: 1}), ({k: 2}) $$) AS (a agtype);
+ a 
+---
+(0 rows)
+
+-- should create one self-loop per vertex
+SELECT * FROM cypher('issue_2621', $$
+    MATCH (src)
+    MERGE (src)-[rel:R2]->(src)
+    ON CREATE SET rel.v = 'created'
+    ON MATCH SET rel.v = 'matched'
+    RETURN src.k, rel.v
+    ORDER BY src.k
+$$) AS (k agtype, v agtype);
+ k |     v     
+---+-----------
+ 1 | "created"
+ 2 | "created"
+(2 rows)
+
+-- should match the existing self-loops
+SELECT * FROM cypher('issue_2621', $$
+    MATCH (src)
+    MERGE (src)-[rel:R2]->(src)
+    ON CREATE SET rel.v = 'created'
+    ON MATCH SET rel.v = 'matched'
+    RETURN src.k, rel.v
+    ORDER BY src.k
+$$) AS (k agtype, v agtype);
+ k |     v     
+---+-----------
+ 1 | "matched"
+ 2 | "matched"
+(2 rows)
+
+-- should return 2 rows
+SELECT * FROM cypher('issue_2621', $$
+    MATCH (a)-[e:R2]->(b)
+    RETURN a.k, b.k, e.v
+    ORDER BY a.k
+$$) AS (a agtype, b agtype, v agtype);
+ a | b |     v     
+---+---+-----------
+ 1 | 1 | "matched"
+ 2 | 2 | "matched"
+(2 rows)
+
+-- should work with a path variable
+SELECT * FROM cypher('issue_2621', $$
+    MATCH (src {k: 1})
+    MERGE p=(src)-[:R3]->(src)
+    RETURN length(p), src.k
+$$) AS (len agtype, k agtype);
+ len | k 
+-----+---
+ 1   | 1
+(1 row)
+
+-- should return 1 row
+SELECT * FROM cypher('issue_2621', $$
+    MATCH (a)-[e:R3]->(b)
+    RETURN a.k, b.k
+$$) AS (a agtype, b agtype);
+ a | b 
+---+---
+ 1 | 1
+(1 row)
+
+-- should still fail due to multiple labels
+SELECT * FROM cypher('issue_2621', $$
+    MATCH (src)
+    MERGE (src)-[:R2]->(src:L)
+$$) AS (a agtype);
+ERROR:  multiple labels for variable 'src' are not supported
+LINE 3:     MERGE (src)-[:R2]->(src:L)
+                                ^
+--
 -- delete graphs
 --
+SELECT drop_graph('issue_2621', true);
+NOTICE:  drop cascades to 4 other objects
+DETAIL:  drop cascades to table issue_2621._ag_label_vertex
+drop cascades to table issue_2621._ag_label_edge
+drop cascades to table issue_2621."R2"
+drop cascades to table issue_2621."R3"
+NOTICE:  graph "issue_2621" has been dropped
+ drop_graph 
+------------
+ 
+(1 row)
+
 SELECT drop_graph('merge_actions', true);
 NOTICE:  drop cascades to 7 other objects
 DETAIL:  drop cascades to table merge_actions._ag_label_vertex
