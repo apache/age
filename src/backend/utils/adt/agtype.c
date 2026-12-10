@@ -44,6 +44,7 @@
 #include "catalog/pg_operator_d.h"
 #include "funcapi.h"
 #include "libpq/pqformat.h"
+#include "mb/pg_wchar.h"
 #include "miscadmin.h"
 #include "parser/parse_coerce.h"
 #include "nodes/nodes.h"
@@ -7624,12 +7625,12 @@ Datum age_size(PG_FUNCTION_ARGS)
     if (type == CSTRINGOID)
     {
         string = DatumGetCString(arg);
-        result = strlen(string);
+        result = pg_mbstrlen(string);
     }
     else if (type == TEXTOID)
     {
         string = text_to_cstring(DatumGetTextPP(arg));
-        result = strlen(string);
+        result = pg_mbstrlen(string);
     }
     else if (type == AGTYPEOID)
     {
@@ -7645,7 +7646,9 @@ Datum age_size(PG_FUNCTION_ARGS)
 
             if (agtv_value->type == AGTV_STRING)
             {
-                result = agtv_value->val.string.len;
+                /* count characters, not bytes, for multibyte strings */
+                result = pg_mbstrlen_with_len(agtv_value->val.string.val,
+                                              agtv_value->val.string.len);
             }
             else
             {

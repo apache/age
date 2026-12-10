@@ -1292,6 +1292,16 @@ $$) AS (size agtype);
 SELECT * FROM cypher('expr', $$
     RETURN size("1234567890")
 $$) AS (size agtype);
+-- size() of a string counts characters, not bytes
+SELECT * FROM cypher('expr', $$
+    RETURN size('甲')
+$$) AS (size agtype);
+SELECT * FROM cypher('expr', $$
+    RETURN size("甲乙丙")
+$$) AS (size agtype);
+SELECT * FROM cypher('expr', $$
+    RETURN size('a甲b')
+$$) AS (size agtype);
 -- size() of an array
 SELECT * FROM cypher('expr', $$
     RETURN size([1, 2, 3, 4, 5])
