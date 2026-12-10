@@ -1156,8 +1156,62 @@ $$) AS (count agtype);
 SELECT * FROM cypher('merge_actions', $$ MATCH (n) DETACH DELETE n $$) AS (a agtype);
 
 --
+-- Issue 2621 - MERGE of a self-loop on a variable bound by a previous clause
+--              fails with "multiple labels for variable"
+--
+SELECT * FROM create_graph('issue_2621');
+SELECT * FROM cypher('issue_2621', $$ CREATE ({k: 1}), ({k: 2}) $$) AS (a agtype);
+
+-- should create one self-loop per vertex
+SELECT * FROM cypher('issue_2621', $$
+    MATCH (src)
+    MERGE (src)-[rel:R2]->(src)
+    ON CREATE SET rel.v = 'created'
+    ON MATCH SET rel.v = 'matched'
+    RETURN src.k, rel.v
+    ORDER BY src.k
+$$) AS (k agtype, v agtype);
+
+-- should match the existing self-loops
+SELECT * FROM cypher('issue_2621', $$
+    MATCH (src)
+    MERGE (src)-[rel:R2]->(src)
+    ON CREATE SET rel.v = 'created'
+    ON MATCH SET rel.v = 'matched'
+    RETURN src.k, rel.v
+    ORDER BY src.k
+$$) AS (k agtype, v agtype);
+
+-- should return 2 rows
+SELECT * FROM cypher('issue_2621', $$
+    MATCH (a)-[e:R2]->(b)
+    RETURN a.k, b.k, e.v
+    ORDER BY a.k
+$$) AS (a agtype, b agtype, v agtype);
+
+-- should work with a path variable
+SELECT * FROM cypher('issue_2621', $$
+    MATCH (src {k: 1})
+    MERGE p=(src)-[:R3]->(src)
+    RETURN length(p), src.k
+$$) AS (len agtype, k agtype);
+
+-- should return 1 row
+SELECT * FROM cypher('issue_2621', $$
+    MATCH (a)-[e:R3]->(b)
+    RETURN a.k, b.k
+$$) AS (a agtype, b agtype);
+
+-- should still fail due to multiple labels
+SELECT * FROM cypher('issue_2621', $$
+    MATCH (src)
+    MERGE (src)-[:R2]->(src:L)
+$$) AS (a agtype);
+
+--
 -- delete graphs
 --
+SELECT drop_graph('issue_2621', true);
 SELECT drop_graph('merge_actions', true);
 SELECT drop_graph('issue_1907', true);
 SELECT drop_graph('cypher_merge', true);

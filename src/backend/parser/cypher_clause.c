@@ -8916,6 +8916,17 @@ static cypher_target_node *get_referenced_variable(ParseState *pstate,
             }
         }
 
+        /*
+         * A variable bound by a previous clause carries no label here, so
+         * reusing it without a label is not a mismatch. Let the caller
+         * transform it again as an existing variable.
+         */
+        if (is_name && node_label == NULL &&
+            (ctn->flags & CYPHER_TARGET_NODE_MERGE_EXISTS))
+        {
+            return NULL;
+        }
+
         if (is_name && !is_label)
         {
             ereport(ERROR,
