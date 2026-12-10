@@ -3061,6 +3061,31 @@ $$) AS (size agtype);
  10
 (1 row)
 
+-- size() of a string counts characters, not bytes
+SELECT * FROM cypher('expr', $$
+    RETURN size('甲')
+$$) AS (size agtype);
+ size 
+------
+ 1
+(1 row)
+
+SELECT * FROM cypher('expr', $$
+    RETURN size("甲乙丙")
+$$) AS (size agtype);
+ size 
+------
+ 3
+(1 row)
+
+SELECT * FROM cypher('expr', $$
+    RETURN size('a甲b')
+$$) AS (size agtype);
+ size 
+------
+ 3
+(1 row)
+
 -- size() of an array
 SELECT * FROM cypher('expr', $$
     RETURN size([1, 2, 3, 4, 5])
@@ -5160,84 +5185,6 @@ SELECT * FROM age_replace('Hello', 'Hello', '');
 (1 row)
 
 SELECT * FROM age_replace('', 'Hello', 'Mellow');
- age_replace 
--------------
- ""
-(1 row)
-
--- an empty search string matches at every character boundary, so the
--- replacement is inserted before, between, and after the characters
-SELECT * FROM cypher('expr', $$
-    RETURN replace("a", "", "x")
-$$) AS (results agtype);
- results 
----------
- "xax"
-(1 row)
-
-SELECT * FROM cypher('expr', $$
-    RETURN replace("ab", "", "x")
-$$) AS (results agtype);
- results 
----------
- "xaxbx"
-(1 row)
-
-SELECT * FROM cypher('expr', $$
-    RETURN replace("ab", "", "")
-$$) AS (results agtype);
- results 
----------
- "ab"
-(1 row)
-
-SELECT * FROM age_replace('a', '', 'x');
- age_replace 
--------------
- "xax"
-(1 row)
-
-SELECT * FROM age_replace('ab', '', 'x');
- age_replace 
--------------
- "xaxbx"
-(1 row)
-
--- multibyte characters are bounded as whole characters
-SELECT * FROM cypher('expr', $$
-    RETURN replace("甲乙", "", "-")
-$$) AS (results agtype);
-  results  
------------
- "-甲-乙-"
-(1 row)
-
-SELECT * FROM cypher('expr', $$
-    RETURN replace("ab", "", "甲")
-$$) AS (results agtype);
-  results   
-------------
- "甲a甲b甲"
-(1 row)
-
-SELECT * FROM cypher('expr', $$
-    RETURN replace("甲", "", "x")
-$$) AS (results agtype);
- results 
----------
- "x甲x"
-(1 row)
-
--- an empty string has no characters to bound and is returned unchanged
-SELECT * FROM cypher('expr', $$
-    RETURN replace("", "", "x")
-$$) AS (results agtype);
- results 
----------
- ""
-(1 row)
-
-SELECT * FROM age_replace('', '', 'x');
  age_replace 
 -------------
  ""

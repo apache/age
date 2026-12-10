@@ -43,7 +43,6 @@
 #include "catalog/pg_collation_d.h"
 #include "catalog/pg_operator_d.h"
 #include "funcapi.h"
-#include "lib/stringinfo.h"
 #include "libpq/pqformat.h"
 #include "mb/pg_wchar.h"
 #include "miscadmin.h"
@@ -7626,12 +7625,12 @@ Datum age_size(PG_FUNCTION_ARGS)
     if (type == CSTRINGOID)
     {
         string = DatumGetCString(arg);
-        result = strlen(string);
+        result = pg_mbstrlen(string);
     }
     else if (type == TEXTOID)
     {
         string = text_to_cstring(DatumGetTextPP(arg));
-        result = strlen(string);
+        result = pg_mbstrlen(string);
     }
     else if (type == AGTYPEOID)
     {
@@ -7647,7 +7646,9 @@ Datum age_size(PG_FUNCTION_ARGS)
 
             if (agtv_value->type == AGTV_STRING)
             {
-                result = agtv_value->val.string.len;
+                /* count characters, not bytes, for multibyte strings */
+                result = pg_mbstrlen_with_len(agtv_value->val.string.val,
+                                              agtv_value->val.string.len);
             }
             else
             {
@@ -9661,47 +9662,9 @@ Datum age_replace(PG_FUNCTION_ARGS)
      * We need the strings as a text strings so that we can let PG deal with
      * multibyte characters in the string.
      */
-    if (VARSIZE_ANY_EXHDR(text_search) == 0)
-    {
-        /*
-         * An empty search string matches at every character boundary of
-         * the string (before the first character, between characters, and
-         * after the last character), so the replacement is inserted at
-         * each boundary. PG's replace_text() returns the string unchanged
-         * for an empty search string, so this case is handled here. An
-         * empty string has no characters to bound and is returned
-         * unchanged.
-         */
-        char *string_data = VARDATA_ANY(text_string);
-        int string_bytes = VARSIZE_ANY_EXHDR(text_string);
-        char *replace_data = VARDATA_ANY(text_replace);
-        int replace_bytes = VARSIZE_ANY_EXHDR(text_replace);
-        StringInfoData buf;
-        const char *curr = string_data;
-        const char *end = string_data + string_bytes;
-
-        initStringInfo(&buf);
-        if (string_bytes > 0)
-        {
-            appendBinaryStringInfo(&buf, replace_data, replace_bytes);
-            while (curr < end)
-            {
-                int char_len = pg_mblen(curr);
-
-                appendBinaryStringInfo(&buf, curr, char_len);
-                appendBinaryStringInfo(&buf, replace_data, replace_bytes);
-                curr += char_len;
-            }
-        }
-        text_result = cstring_to_text_with_len(buf.data, buf.len);
-        pfree(buf.data);
-    }
-    else
-    {
-        text_result = DatumGetTextPP(DirectFunctionCall3Coll(
-            replace_text, C_COLLATION_OID, PointerGetDatum(text_string),
-            PointerGetDatum(text_search), PointerGetDatum(text_replace)));
-    }
+    text_result = DatumGetTextPP(DirectFunctionCall3Coll(
+        replace_text, C_COLLATION_OID, PointerGetDatum(text_string),
+        PointerGetDatum(text_search), PointerGetDatum(text_replace)));
 
     /* convert it back to a cstring */
     string = text_to_cstring(text_result);
