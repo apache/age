@@ -3853,10 +3853,11 @@ static Query *transform_cypher_match(cypher_parsestate *cpstate,
     }
 
     /*
-     * For a non-optional MATCH with a list comprehension or subquery in
-     * its WHERE clause, transform the match pattern as a subquery and
-     * then apply the WHERE as an outer filter.  This keeps the parent's
-     * namespace available to the subquery-bearing predicate.
+     * For a non-optional MATCH with a list comprehension, predicate
+     * function or subquery in its WHERE clause, transform the match
+     * pattern as a subquery and then apply the WHERE as an outer filter.
+     * This keeps the parent's namespace available to the subquery-bearing
+     * predicate.
      *
      * This rewrite is NOT safe for OPTIONAL MATCH: wrapping the WHERE
      * around the transformed clause turns it into a post-filter on the
@@ -3879,8 +3880,8 @@ static Query *transform_cypher_match(cypher_parsestate *cpstate,
 }
 
 /*
- * Function that checks if an expr has a cypher_sub_query or
- * cypher_list_comprehension.
+ * Function that checks if an expr has a cypher_sub_query,
+ * cypher_list_comprehension or cypher_predicate_function.
  */
 static bool has_list_comp_or_subquery(Node *expr, void *context)
 {
@@ -3892,7 +3893,8 @@ static bool has_list_comp_or_subquery(Node *expr, void *context)
     if (IsA(expr, ExtensibleNode))
     {
         if (is_ag_node(expr, cypher_sub_query) ||
-            is_ag_node(expr, cypher_list_comprehension))
+            is_ag_node(expr, cypher_list_comprehension) ||
+            is_ag_node(expr, cypher_predicate_function))
         {
             return true;
         }
