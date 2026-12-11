@@ -29,6 +29,7 @@
 #include "executor/cypher_utils.h"
 #include "utils/age_global_graph.h"
 #include "catalog/ag_graph.h"
+#include "catalog/ag_label.h"
 #include "utils/agtype.h"
 
 static void begin_cypher_set(CustomScanState *node, EState *estate,
@@ -38,9 +39,13 @@ static void end_cypher_set(CustomScanState *node);
 static void rescan_cypher_set(CustomScanState *node);
 
 static void process_update_list(CustomScanState *node);
+static void apply_update_list_internal(CustomScanState *node,
+                                       cypher_update_information *set_info,
+                                       bool reapply_self_updated);
 static HeapTuple update_entity_tuple(ResultRelInfo *resultRelInfo,
                                      TupleTableSlot *elemTupleSlot,
-                                     EState *estate, HeapTuple old_tuple);
+                                     EState *estate, HeapTuple old_tuple,
+                                     ItemPointer self_updated_tid);
 
 const CustomExecMethods cypher_set_exec_methods = {SET_SCAN_STATE_NAME,
                                                       begin_cypher_set,
@@ -96,9 +101,17 @@ static void begin_cypher_set(CustomScanState *node, EState *estate,
     Increment_Estate_CommandId(estate);
 }
 
+/*
+ * Update old_tuple with the contents of elemTupleSlot.
+ *
+ * A tuple that the current command already modified is left alone. If that
+ * modification was an update and self_updated_tid is not NULL, it is set to
+ * the tuple version the update wrote, so the caller can update that one.
+ */
 static HeapTuple update_entity_tuple(ResultRelInfo *resultRelInfo,
                                      TupleTableSlot *elemTupleSlot,
-                                     EState *estate, HeapTuple old_tuple)
+                                     EState *estate, HeapTuple old_tuple,
+                                     ItemPointer self_updated_tid)
 {
     HeapTuple tuple = NULL;
     LockTupleMode lockmode;
@@ -227,6 +240,12 @@ static HeapTuple update_entity_tuple(ResultRelInfo *resultRelInfo,
             ereport(ERROR,
                     (errcode(ERRCODE_TRIGGERED_DATA_CHANGE_VIOLATION),
                      errmsg("tuple to be updated was already modified")));
+        }
+
+        if (self_updated_tid != NULL &&
+            !ItemPointerEquals(&hufd.ctid, &old_tuple->t_self))
+        {
+            *self_updated_tid = hufd.ctid;
         }
     }
     else
@@ -410,6 +429,99 @@ static void update_all_paths(CustomScanState *node, graphid id,
 }
 
 /*
+ * Apply a SET/REMOVE item to properties, given the item's evaluated value.
+ */
+static agtype_value *alter_item_properties(agtype_value *properties,
+                                           cypher_update_item *update_item,
+                                           agtype *new_property_value,
+                                           bool remove_property)
+{
+    agtype_value *altered_properties;
+
+    if (update_item->prop_name != NULL &&
+        strcmp(update_item->prop_name, "") != 0)
+    {
+        altered_properties = alter_property_value(properties,
+                                                  update_item->prop_name,
+                                                  new_property_value,
+                                                  remove_property);
+    }
+    else
+    {
+        altered_properties = alter_properties(
+            update_item->is_add ? properties : NULL,
+            new_property_value);
+
+        /*
+         * For SET clause with plus-equal operator, nulls are not removed
+         * from the map during transformation because they are required in
+         * the executor to alter (merge) properties correctly. Only after
+         * that step, they can be removed.
+         */
+        if (update_item->is_add)
+        {
+            remove_null_from_agtype_object(altered_properties);
+        }
+    }
+
+    return altered_properties;
+}
+
+/*
+ * Create a vertex or edge Datum with the ids and label of entity_value and
+ * the passed properties.
+ */
+static Datum make_updated_entity(agtype_value *entity_value, char *label_name,
+                                 agtype *properties, char *clause_name)
+{
+    agtype_value *id = GET_AGTYPE_VALUE_OBJECT_VALUE(entity_value, "id");
+
+    if (entity_value->type == AGTV_VERTEX)
+    {
+        return make_vertex(GRAPHID_GET_DATUM(id->val.int_value),
+                           string_to_agtype(label_name),
+                           AGTYPE_P_GET_DATUM(properties));
+    }
+    else if (entity_value->type == AGTV_EDGE)
+    {
+        agtype_value *startid = GET_AGTYPE_VALUE_OBJECT_VALUE(entity_value, "start_id");
+        agtype_value *endid = GET_AGTYPE_VALUE_OBJECT_VALUE(entity_value, "end_id");
+
+        return make_edge(GRAPHID_GET_DATUM(id->val.int_value),
+                         GRAPHID_GET_DATUM(startid->val.int_value),
+                         GRAPHID_GET_DATUM(endid->val.int_value),
+                         string_to_agtype(label_name),
+                         AGTYPE_P_GET_DATUM(properties));
+    }
+
+    ereport(ERROR, (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+                    errmsg("age %s clause can only update vertex and edges",
+                           clause_name)));
+}
+
+/*
+ * Setup the tupleTableSlot for the on-disc update of the entity.
+ */
+static TupleTableSlot *populate_entity_tts(TupleTableSlot *slot,
+                                           agtype_value *entity_value,
+                                           agtype_value *properties)
+{
+    agtype_value *id = GET_AGTYPE_VALUE_OBJECT_VALUE(entity_value, "id");
+
+    if (entity_value->type == AGTV_VERTEX)
+    {
+        return populate_vertex_tts(slot, id, properties);
+    }
+    else
+    {
+        agtype_value *startid = GET_AGTYPE_VALUE_OBJECT_VALUE(entity_value, "start_id");
+        agtype_value *endid = GET_AGTYPE_VALUE_OBJECT_VALUE(entity_value, "end_id");
+
+        return populate_edge_tts(slot, id, startid, endid, properties);
+    }
+}
+
+/*
  * Core SET logic that can be called from any executor (SET, MERGE, etc.).
  * Takes the CustomScanState for expression context and a
  * cypher_update_information describing which properties to set.
@@ -417,12 +529,26 @@ static void update_all_paths(CustomScanState *node, graphid id,
 void apply_update_list(CustomScanState *node,
                        cypher_update_information *set_info)
 {
+    apply_update_list_internal(node, set_info, false);
+}
+
+/*
+ * When reapply_self_updated is set, an entity that this command already
+ * updated, for a previous input row or through another variable, is not
+ * skipped: the items are applied to the version that update wrote.
+ */
+static void apply_update_list_internal(CustomScanState *node,
+                                       cypher_update_information *set_info,
+                                       bool reapply_self_updated)
+{
     ExprContext *econtext = node->ss.ps.ps_ExprContext;
     TupleTableSlot *scanTupleSlot = econtext->ecxt_scantuple;
     ListCell *lc;
     EState *estate = node->ss.ps.state;
     int *luindex = NULL;
     int lidx = 0;
+    agtype **item_values = NULL;
+    bool *item_removes = NULL;
     HTAB *qual_cache = NULL;
     HASHCTL hashctl;
     HTAB *index_cache = NULL;
@@ -434,6 +560,10 @@ void apply_update_list(CustomScanState *node,
 
     /* allocate an array to hold the last update index of each 'entity' */
     luindex = palloc0(sizeof(int) * scanTupleSlot->tts_nvalid);
+
+    /* the evaluated value of each SET item, to apply it again if needed */
+    item_values = palloc0(sizeof(agtype *) * list_length(set_info->set_items));
+    item_removes = palloc0(sizeof(bool) * list_length(set_info->set_items));
 
     /* Hash table for caching compiled security quals per label */
     MemSet(&hashctl, 0, sizeof(hashctl));
@@ -499,6 +629,7 @@ void apply_update_list(CustomScanState *node,
         Oid relid;
         IndexCacheEntry *idx_entry;
         bool found_idx_entry;
+        ItemPointerData self_updated_tid;
 
         update_item = (cypher_update_item *)lfirst(lc);
 
@@ -600,32 +731,14 @@ void apply_update_list(CustomScanState *node,
             new_property_value = DATUM_GET_AGTYPE_P(scanTupleSlot->tts_values[update_item->prop_position - 1]);
         }
 
-        /* Alter the properties Agtype value. */
-        if (update_item->prop_name != NULL &&
-            strcmp(update_item->prop_name, "") != 0)
-        {
-            altered_properties = alter_property_value(original_properties,
-                                                      update_item->prop_name,
-                                                      new_property_value,
-                                                      remove_property);
-        }
-        else
-        {
-            altered_properties = alter_properties(
-                update_item->is_add ? original_properties : NULL,
-                new_property_value);
+        item_values[lidx] = new_property_value;
+        item_removes[lidx] = remove_property;
 
-            /*
-             * For SET clause with plus-equal operator, nulls are not removed
-             * from the map during transformation because they are required in
-             * the executor to alter (merge) properties correctly. Only after
-             * that step, they can be removed.
-             */
-            if (update_item->is_add)
-            {
-                remove_null_from_agtype_object(altered_properties);
-            }
-        }
+        /* Alter the properties Agtype value. */
+        altered_properties = alter_item_properties(original_properties,
+                                                   update_item,
+                                                   new_property_value,
+                                                   remove_property);
 
         resultRelInfo = create_entity_result_rel_info(
             estate, set_info->graph_name, label_name);
@@ -684,34 +797,11 @@ void apply_update_list(CustomScanState *node,
          *  edge Datum for the in-memory update, and setup the tupleTableSlot
          *  for the on-disc update.
          */
-        if (original_entity_value->type == AGTV_VERTEX)
-        {
-            new_entity = make_vertex(GRAPHID_GET_DATUM(id->val.int_value),
-                                     string_to_agtype(label_name),
-                                     AGTYPE_P_GET_DATUM(agtype_value_to_agtype(altered_properties)));
-
-            slot = populate_vertex_tts(slot, id, altered_properties);
-        }
-        else if (original_entity_value->type == AGTV_EDGE)
-        {
-            agtype_value *startid = GET_AGTYPE_VALUE_OBJECT_VALUE(original_entity_value, "start_id");
-            agtype_value *endid = GET_AGTYPE_VALUE_OBJECT_VALUE(original_entity_value, "end_id");
-
-            new_entity = make_edge(GRAPHID_GET_DATUM(id->val.int_value),
-                                   GRAPHID_GET_DATUM(startid->val.int_value),
-                                   GRAPHID_GET_DATUM(endid->val.int_value),
-                                   string_to_agtype(label_name),
-                                   AGTYPE_P_GET_DATUM(agtype_value_to_agtype(altered_properties)));
-
-            slot = populate_edge_tts(slot, id, startid, endid,
-                                     altered_properties);
-        }
-        else
-        {
-            ereport(ERROR, (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-                            errmsg("age %s clause can only update vertex and edges",
-                                   clause_name)));
-        }
+        new_entity = make_updated_entity(original_entity_value, label_name,
+                                         agtype_value_to_agtype(altered_properties),
+                                         clause_name);
+        slot = populate_entity_tts(slot, original_entity_value,
+                                   altered_properties);
 
         /* place the datum in its tuple table slot position. */
         scanTupleSlot->tts_values[update_item->entity_position - 1] = new_entity;
@@ -730,6 +820,8 @@ void apply_update_list(CustomScanState *node,
          */
         cid = estate->es_snapshot->curcid;
         estate->es_snapshot->curcid = GetCurrentCommandId(false);
+
+        ItemPointerSetInvalid(&self_updated_tid);
 
         if (luindex[update_item->entity_position - 1] == lidx)
         {
@@ -789,7 +881,8 @@ void apply_update_list(CustomScanState *node,
                         if (should_update)
                         {
                             heap_tuple = update_entity_tuple(resultRelInfo, slot, estate,
-                                                            original_tuple);
+                                                            original_tuple,
+                                                            &self_updated_tid);
                         }
 
                         if (shouldFree)
@@ -853,11 +946,90 @@ void apply_update_list(CustomScanState *node,
                     if (should_update)
                     {
                         heap_tuple = update_entity_tuple(resultRelInfo, slot, estate,
-                                                        heap_tuple);
+                                                        heap_tuple,
+                                                        &self_updated_tid);
                     }
                 }
                 /* close the ScanDescription */
                 table_endscan(scan_desc);
+            }
+        }
+
+        /*
+         * The entity was already updated by this command, for a previous input
+         * row or through another variable of this row, so the update above was
+         * skipped. Unlike an SQL UPDATE, every SET has to be applied. Apply
+         * the items of this entity to the properties that update wrote, as
+         * the entity in the scan tuple may predate it, and update that
+         * version under a new command id.
+         */
+        if (reapply_self_updated && ItemPointerIsValid(&self_updated_tid))
+        {
+            HeapTupleData latest_tuple;
+            Buffer latest_buffer;
+
+            CommandCounterIncrement();
+
+            latest_tuple.t_self = self_updated_tid;
+
+            if (heap_fetch(rel, SnapshotAny, &latest_tuple, &latest_buffer,
+                           false))
+            {
+                Datum latest_properties;
+                Datum latest_entity;
+                agtype_value *latest_entity_value;
+                ListCell *lc2;
+                int i = 0;
+                bool isnull;
+
+                latest_properties = heap_getattr(
+                    &latest_tuple,
+                    original_entity_value->type == AGTV_VERTEX ?
+                        Anum_ag_label_vertex_table_properties :
+                        Anum_ag_label_edge_table_properties,
+                    RelationGetDescr(rel), &isnull);
+                latest_entity = make_updated_entity(
+                    original_entity_value, label_name,
+                    DATUM_GET_AGTYPE_P(latest_properties), clause_name);
+                latest_entity_value = get_ith_agtype_value_from_container(
+                    &DATUM_GET_AGTYPE_P(latest_entity)->root, 0);
+                altered_properties = GET_AGTYPE_VALUE_OBJECT_VALUE(
+                    latest_entity_value, "properties");
+
+                foreach (lc2, set_info->set_items)
+                {
+                    cypher_update_item *item = lfirst(lc2);
+
+                    if (i > lidx)
+                    {
+                        break;
+                    }
+
+                    if (item->entity_position == update_item->entity_position)
+                    {
+                        altered_properties = alter_item_properties(
+                            altered_properties, item, item_values[i],
+                            item_removes[i]);
+                    }
+
+                    i++;
+                }
+
+                new_entity = make_updated_entity(
+                    original_entity_value, label_name,
+                    agtype_value_to_agtype(altered_properties), clause_name);
+                slot = populate_entity_tts(slot, original_entity_value,
+                                           altered_properties);
+
+                scanTupleSlot->tts_values[update_item->entity_position - 1] =
+                    new_entity;
+                update_all_paths(node, id->val.int_value,
+                                 DATUM_GET_AGTYPE_P(new_entity));
+
+                update_entity_tuple(resultRelInfo, slot, estate, &latest_tuple,
+                                    NULL);
+
+                ReleaseBuffer(latest_buffer);
             }
         }
 
@@ -900,7 +1072,7 @@ static void process_update_list(CustomScanState *node)
 {
     cypher_set_custom_scan_state *css = (cypher_set_custom_scan_state *)node;
 
-    apply_update_list(node, css->set_list);
+    apply_update_list_internal(node, css->set_list, true);
 }
 
 static TupleTableSlot *exec_cypher_set(CustomScanState *node)

@@ -592,6 +592,79 @@ $$) as (persisted agtype);
 SELECT drop_graph('issue_2493_set', true);
 
 --
+-- Issue 2629: a second SET of the same vertex or edge in one statement was
+-- silently dropped
+--
+SELECT create_graph('issue_2629');
+
+-- a terminal SET reaching the same vertex from several input rows
+SELECT * FROM cypher('issue_2629', $$ CREATE (:A {id: 1}) $$) AS (a agtype);
+SELECT * FROM cypher('issue_2629', $$
+    UNWIND [3, 4] AS v MATCH (n:A {id: 1}) SET n.d = v
+$$) AS (a agtype);
+SELECT * FROM cypher('issue_2629', $$
+    MATCH (n:A {id: 1}) RETURN n.d
+$$) AS (d agtype);
+
+-- SET after MERGE ... ON CREATE SET
+SELECT * FROM cypher('issue_2629', $$
+    MERGE (n:C {id: 1}) ON CREATE SET n.f = 1 SET n.d = 2
+$$) AS (a agtype);
+SELECT * FROM cypher('issue_2629', $$
+    MATCH (n:C {id: 1}) RETURN n.f, n.d
+$$) AS (f agtype, d agtype);
+
+-- SET after MERGE ... ON MATCH SET
+SELECT * FROM cypher('issue_2629', $$ CREATE (:D {id: 1, c: 5}) $$) AS (a agtype);
+SELECT * FROM cypher('issue_2629', $$
+    MERGE (n:D {id: 1}) ON MATCH SET n.c = 7 SET n.d = 1 RETURN n.c, n.d
+$$) AS (c agtype, d agtype);
+SELECT * FROM cypher('issue_2629', $$
+    MATCH (n:D {id: 1}) RETURN n.c, n.d
+$$) AS (c agtype, d agtype);
+
+-- the same on an edge
+SELECT * FROM cypher('issue_2629', $$ CREATE (:E {id: 1}), (:E {id: 2}) $$) AS (a agtype);
+SELECT * FROM cypher('issue_2629', $$
+    MATCH (a:E {id: 1}), (b:E {id: 2})
+    MERGE (a)-[r:R]->(b) ON CREATE SET r.f = 1 SET r.c = 2
+$$) AS (a agtype);
+SELECT * FROM cypher('issue_2629', $$
+    MATCH (:E)-[r:R]->(:E) RETURN r.f, r.c
+$$) AS (f agtype, c agtype);
+
+-- the same vertex through two variables: both properties are kept
+SELECT * FROM cypher('issue_2629', $$ CREATE (:K {id: 1}) $$) AS (a agtype);
+SELECT * FROM cypher('issue_2629', $$
+    MATCH (n:K {id: 1}), (m:K {id: 1}) SET n.a = 1, m.b = 2
+$$) AS (a agtype);
+SELECT * FROM cypher('issue_2629', $$
+    MATCH (n:K {id: 1}) RETURN n.a, n.b
+$$) AS (a agtype, b agtype);
+
+-- a vertex that is the start of one row and the end of another
+SELECT * FROM cypher('issue_2629', $$
+    CREATE (:P {id: 1})-[:T]->(:P {id: 2})-[:T]->(:P {id: 3})
+$$) AS (a agtype);
+SELECT * FROM cypher('issue_2629', $$
+    MATCH (a:P)-[:T]->(b:P) SET a.src = 1, b.dst = 1
+$$) AS (a agtype);
+SELECT * FROM cypher('issue_2629', $$
+    MATCH (n:P) RETURN n.id, n.src, n.dst ORDER BY n.id
+$$) AS (id agtype, src agtype, dst agtype);
+
+-- REMOVE and += on a vertex already updated by the statement
+SELECT * FROM cypher('issue_2629', $$ CREATE (:Q {id: 1, a: 1}) $$) AS (a agtype);
+SELECT * FROM cypher('issue_2629', $$
+    UNWIND [1, 2] AS v MATCH (n:Q {id: 1}) SET n += {b: v} REMOVE n.a
+$$) AS (a agtype);
+SELECT * FROM cypher('issue_2629', $$
+    MATCH (n:Q {id: 1}) RETURN properties(n)
+$$) AS (p agtype);
+
+SELECT drop_graph('issue_2629', true);
+
+--
 -- Clean up
 --
 DROP TABLE tbl;
