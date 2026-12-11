@@ -16,6 +16,7 @@
 import json
 import math
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 
 import age
@@ -316,6 +317,34 @@ class TestAgtype(unittest.TestCase):
                     f"Truncated input raised AttributeError instead of "
                     f"AGTypeError: {inp}"
                 )
+
+
+class TestParseAgeValueConcurrency(unittest.TestCase):
+
+    def test_concurrent_parse_age_value(self):
+        """parseAgeValue must be safe to call from many threads at once.
+
+        AgeLoader calls it for every agtype column, so a multi-threaded
+        application with one connection per thread parses concurrently.
+        """
+        samples = (
+            ('"simple"', "simple"),
+            ('"2025.09.8-LTS"', "2025.09.8-LTS"),
+            ('true', True),
+            ('false', False),
+            ('null', None),
+            ('1234', 1234),
+            ('{"name": "Smith", "num": 123}', {"name": "Smith", "num": 123}),
+            ('["a", 1, true]', ["a", 1, True]),
+        )
+        copies = 200
+        values = [raw for raw, _ in samples] * copies
+        expected = [parsed for _, parsed in samples] * copies
+
+        with ThreadPoolExecutor(max_workers=16) as executor:
+            parsed = list(executor.map(age.parseAgeValue, values))
+
+        self.assertEqual(parsed, expected)
 
 
 if __name__ == '__main__':
