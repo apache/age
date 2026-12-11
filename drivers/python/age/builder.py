@@ -21,8 +21,11 @@ from .exceptions import *
 from antlr4 import InputStream, CommonTokenStream, ParserRuleContext
 from antlr4.tree.Tree import TerminalNode
 from decimal import Decimal
+import threading
 
-resultHandler = None
+# Antlr4ResultHandler reuses one lexer and parser across calls, so it must not
+# be shared between threads.
+_threadLocal = threading.local()
 
 class ResultHandler:
     def parse(ageData):
@@ -36,9 +39,10 @@ def parseAgeValue(value, cursor=None):
     if value is None:
         return None
 
-    global resultHandler
-    if (resultHandler == None):
+    resultHandler = getattr(_threadLocal, "resultHandler", None)
+    if resultHandler is None:
         resultHandler = Antlr4ResultHandler(None)
+        _threadLocal.resultHandler = resultHandler
     try:
         return resultHandler.parse(value)
     except Exception as ex:
