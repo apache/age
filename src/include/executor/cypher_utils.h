@@ -113,11 +113,17 @@ typedef struct cypher_merge_custom_scan_state
     bool eager_buffer_filled;
     cypher_update_information *on_match_set_info;   /* NULL if not specified */
     cypher_update_information *on_create_set_info;   /* NULL if not specified */
+    List *pending_inserts;      /* entities awaiting insert (ON CREATE SET) */
+    bool defer_inserts;         /* queue inserts until ON CREATE SET applied */
+    bool on_create_handled;     /* ON CREATE SET already applied pre-insert */
 } cypher_merge_custom_scan_state;
 
 /* Reusable SET logic callable from MERGE executor */
 void apply_update_list(CustomScanState *node,
                        cypher_update_information *set_info);
+agtype_value *cypher_set_altered_properties(CustomScanState *node,
+                                            cypher_update_item *update_item,
+                                            agtype_value *original_properties);
 
 void clear_entity_slot(TupleTableSlot *elemTupleSlot);
 TupleTableSlot *populate_vertex_tts(TupleTableSlot *elemTupleSlot,

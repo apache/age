@@ -20,6 +20,7 @@
 #include "postgres.h"
 
 #include "executor/executor.h"
+#include "nodes/makefuncs.h"
 #include "utils/datum.h"
 #include "utils/rls.h"
 
@@ -27,6 +28,7 @@
 #include "executor/cypher_executor.h"
 #include "executor/cypher_utils.h"
 #include "utils/age_global_graph.h"
+#include "utils/agtype.h"
 
 /*
  * The following structure is used to hold a single vertex or edge component
@@ -53,6 +55,9 @@ typedef struct path_entry
     Oid label;                  /* label oid */
     Datum prop;                 /* properties datum */
     bool prop_isNull;           /* properties isNull */
+    Datum final_prop;           /* properties after ON CREATE SET */
+    bool final_prop_isNull;
+    bool has_final_prop;
     uint32 dih;                 /* datum_image_hash of properties datum */
 } path_entry;
 
@@ -67,6 +72,26 @@ typedef struct created_path
     struct created_path *next;  /* next link in linked list of path_entrys */
     struct path_entry **entry;  /* path_entry array for this link */
 } created_path;
+
+/*
+ * An entity created by MERGE whose insert is deferred until ON CREATE SET
+ * has been applied to its properties in memory, so the inserted row
+ * carries the final property map and table CHECK constraints, RLS insert
+ * policies, generated columns and INSERT triggers see that final map
+ * rather than the pattern properties alone (issue #2658).
+ */
+typedef struct pending_insert
+{
+    cypher_target_node *node;
+    ResultRelInfo *resultRelInfo;
+    TupleTableSlot *elemTupleSlot;
+    Datum id;
+    Datum start_id;
+    Datum end_id;
+    Datum prop;
+    bool prop_isNull;
+    int path_index;
+} pending_insert;
 
 static void begin_cypher_merge(CustomScanState *node, EState *estate,
                                int eflags);
@@ -89,6 +114,36 @@ static void process_path(cypher_merge_custom_scan_state *css,
                          path_entry **path_array, bool should_insert);
 static void mark_tts_isnull(TupleTableSlot *slot);
 static void mark_scan_slot_valid(TupleTableSlot *slot);
+
+/* Convert a properties map datum to an agtype_value object. */
+static agtype_value *properties_datum_to_value(Datum prop)
+{
+    agtype *prop_agtype = DATUM_GET_AGTYPE_P(prop);
+    agtype_iterator *it = agtype_iterator_init(&prop_agtype->root);
+    agtype_parse_state *parse_state = NULL;
+    agtype_value *value = NULL;
+    agtype_iterator_token tok;
+
+    do
+    {
+        agtype_value *elem = palloc0(sizeof(agtype_value));
+
+        tok = agtype_iterator_next(&it, elem, true);
+        value = push_agtype_value(&parse_state, tok,
+                                  tok < WAGT_BEGIN_ARRAY ? elem : NULL);
+    } while (tok != WAGT_DONE && tok != WAGT_END_OBJECT);
+
+    return value;
+}
+
+static void queue_pending_insert(cypher_merge_custom_scan_state *css,
+                                 cypher_target_node *node,
+                                 ResultRelInfo *resultRelInfo,
+                                 TupleTableSlot *elemTupleSlot, Datum id,
+                                 Datum start_id, Datum end_id, Datum prop,
+                                 bool prop_isNull, int path_index);
+static void apply_on_create_before_insert(cypher_merge_custom_scan_state *css,
+                                          path_entry **path_array);
 
 const CustomExecMethods cypher_merge_exec_methods = {MERGE_SCAN_STATE_NAME,
                                                      begin_cypher_merge,
@@ -288,6 +343,309 @@ static bool check_path(cypher_merge_custom_scan_state *css,
     return false;
 }
 
+static void queue_pending_insert(cypher_merge_custom_scan_state *css,
+                                 cypher_target_node *node,
+                                 ResultRelInfo *resultRelInfo,
+                                 TupleTableSlot *elemTupleSlot, Datum id,
+                                 Datum start_id, Datum end_id, Datum prop,
+                                 bool prop_isNull, int path_index)
+{
+    pending_insert *pending = palloc0(sizeof(pending_insert));
+
+    pending->node = node;
+    pending->resultRelInfo = resultRelInfo;
+    pending->elemTupleSlot = elemTupleSlot;
+    pending->id = id;
+    pending->start_id = start_id;
+    pending->end_id = end_id;
+    pending->prop = prop;
+    pending->prop_isNull = prop_isNull;
+    pending->path_index = path_index;
+
+    css->pending_inserts = lappend(css->pending_inserts, pending);
+}
+
+/*
+ * Apply ON CREATE SET items in written order, in memory, then insert the
+ * entities this MERGE created with their final property maps. Items on
+ * entities that were not created here (bound variables) are also applied
+ * in memory in order, so later items read earlier results whichever
+ * entity they target, and written back with one update per entity after
+ * the inserts.
+ *
+ * This makes MERGE ... ON CREATE SET atomic at the row level: a created
+ * row is inserted once, with the properties the ON CREATE SET items
+ * produce, so a CHECK constraint satisfied by the final map is not failed
+ * by the intermediate pattern-only map (issue #2658). INSERT triggers see
+ * the final map and no UPDATE trigger fires for the created entities.
+ */
+static void apply_on_create_before_insert(cypher_merge_custom_scan_state *css,
+                                          path_entry **path_array)
+{
+    EState *estate = css->css.ss.ps.state;
+    ExprContext *econtext = css->css.ss.ps.ps_ExprContext;
+    TupleTableSlot *scanTupleSlot = econtext->ecxt_scantuple;
+    List *bound_items = NIL;
+    ListCell *lc;
+    MemoryContext old_context;
+
+    css->defer_inserts = false;
+    css->on_create_handled = true;
+
+    /*
+     * The scan slot may not have been marked valid yet on the paths where
+     * MERGE starts the query; expression evaluation needs it valid.
+     */
+    mark_scan_slot_valid(scanTupleSlot);
+
+    /* Per-row scratch, as in apply_update_list. */
+    old_context = MemoryContextSwitchTo(econtext->ecxt_per_tuple_memory);
+
+    foreach (lc, css->on_create_set_info->set_items)
+    {
+        cypher_update_item *item = (cypher_update_item *)lfirst(lc);
+        pending_insert *pending = NULL;
+        ListCell *lc2;
+        agtype_value *original_properties;
+        agtype_value *altered_properties;
+        Datum entity;
+        Datum entity_id;
+        Datum start_id = (Datum) 0;
+        Datum end_id = (Datum) 0;
+        char *label_name;
+        bool is_vertex;
+
+        foreach (lc2, css->pending_inserts)
+        {
+            pending_insert *candidate = (pending_insert *)lfirst(lc2);
+
+            if (candidate->node->tuple_position == item->entity_position)
+            {
+                pending = candidate;
+                break;
+            }
+        }
+
+        if (pending != NULL)
+        {
+            if (pending->prop_isNull)
+            {
+                original_properties = palloc0(sizeof(agtype_value));
+                original_properties->type = AGTV_OBJECT;
+            }
+            else
+            {
+                original_properties =
+                    properties_datum_to_value(pending->prop);
+            }
+            entity_id = pending->id;
+            start_id = pending->start_id;
+            end_id = pending->end_id;
+            label_name = pending->node->label_name;
+            is_vertex = pending->node->type == LABEL_KIND_VERTEX;
+        }
+        else
+        {
+            agtype *original_entity;
+            agtype_value *original_entity_value;
+            agtype_value *id_value;
+            agtype_value *label_value;
+
+            /* Bound entity: read its current datum from the scan slot. */
+            if (item->entity_position < 1 ||
+                item->entity_position >
+                    scanTupleSlot->tts_tupleDescriptor->natts ||
+                scanTupleSlot->tts_isnull[item->entity_position - 1])
+            {
+                continue;
+            }
+
+            original_entity = DATUM_GET_AGTYPE_P(
+                scanTupleSlot->tts_values[item->entity_position - 1]);
+            original_entity_value = get_ith_agtype_value_from_container(
+                &original_entity->root, 0);
+            if (original_entity_value->type != AGTV_VERTEX &&
+                original_entity_value->type != AGTV_EDGE)
+            {
+                ereport(ERROR,
+                        (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+                         errmsg("age %s clause can only update vertex and edges",
+                                css->on_create_set_info->clause_name)));
+            }
+
+            id_value = GET_AGTYPE_VALUE_OBJECT_VALUE(original_entity_value,
+                                                     "id");
+            label_value = GET_AGTYPE_VALUE_OBJECT_VALUE(
+                original_entity_value, "label");
+            original_properties = GET_AGTYPE_VALUE_OBJECT_VALUE(
+                original_entity_value, "properties");
+            entity_id = GRAPHID_GET_DATUM(id_value->val.int_value);
+            label_name = pnstrdup(label_value->val.string.val,
+                                  label_value->val.string.len);
+            is_vertex = original_entity_value->type == AGTV_VERTEX;
+            if (!is_vertex)
+            {
+                agtype_value *start_value = GET_AGTYPE_VALUE_OBJECT_VALUE(
+                    original_entity_value, "start_id");
+                agtype_value *end_value = GET_AGTYPE_VALUE_OBJECT_VALUE(
+                    original_entity_value, "end_id");
+
+                start_id = GRAPHID_GET_DATUM(start_value->val.int_value);
+                end_id = GRAPHID_GET_DATUM(end_value->val.int_value);
+            }
+        }
+
+        altered_properties = cypher_set_altered_properties(
+            &css->css, item, original_properties);
+
+        if (pending != NULL)
+        {
+            pending->prop = AGTYPE_P_GET_DATUM(
+                agtype_value_to_agtype(altered_properties));
+            pending->prop_isNull = false;
+        }
+        else
+        {
+            /*
+             * Queue one write-back per bound entity carrying the map as
+             * computed at this point in the item order. Recomputing at
+             * write time would read values later items changed.
+             */
+            cypher_update_item *bound_item = NULL;
+
+            foreach (lc2, bound_items)
+            {
+                cypher_update_item *candidate =
+                    (cypher_update_item *)lfirst(lc2);
+
+                if (candidate->entity_position == item->entity_position)
+                {
+                    bound_item = candidate;
+                    break;
+                }
+            }
+
+            if (bound_item == NULL)
+            {
+                bound_item = palloc0(sizeof(cypher_update_item));
+                bound_item->entity_position = item->entity_position;
+                bound_item->var_name = item->var_name;
+                bound_items = lappend(bound_items, bound_item);
+            }
+            bound_item->prop_name = NULL;
+            bound_item->is_add = false;
+            bound_item->remove_item = false;
+            bound_item->prop_expr = (Node *)makeConst(
+                AGTYPEOID, -1, InvalidOid, -1,
+                AGTYPE_P_GET_DATUM(
+                    agtype_value_to_agtype(altered_properties)),
+                false, false);
+            bound_item->prop_expr_state = NULL;
+        }
+
+        /* Refresh the entity datum the rest of the query will read. */
+        if (is_vertex)
+        {
+            entity = make_vertex(entity_id, string_to_agtype(label_name),
+                                 AGTYPE_P_GET_DATUM(agtype_value_to_agtype(
+                                     altered_properties)));
+        }
+        else
+        {
+            entity = make_edge(entity_id, start_id, end_id,
+                               string_to_agtype(label_name),
+                               AGTYPE_P_GET_DATUM(agtype_value_to_agtype(
+                                   altered_properties)));
+        }
+
+        if (item->entity_position >= 1 &&
+            item->entity_position <=
+                scanTupleSlot->tts_tupleDescriptor->natts)
+        {
+            scanTupleSlot->tts_values[item->entity_position - 1] = entity;
+            scanTupleSlot->tts_isnull[item->entity_position - 1] = false;
+        }
+
+        /* Keep any path being built in step with the final properties. */
+        foreach (lc2, css->path_values)
+        {
+            agtype *path_entity = (agtype *)lfirst(lc2);
+            agtype_value *path_entity_value =
+                get_ith_agtype_value_from_container(&path_entity->root, 0);
+            agtype_value *path_id =
+                GET_AGTYPE_VALUE_OBJECT_VALUE(path_entity_value, "id");
+
+            if (path_id->val.int_value == DATUM_GET_GRAPHID(entity_id))
+            {
+                lfirst(lc2) = DatumGetPointer(entity);
+            }
+        }
+    }
+
+    /* Insert the created entities with their final property maps. */
+    foreach (lc, css->pending_inserts)
+    {
+        pending_insert *pending = (pending_insert *)lfirst(lc);
+        ResultRelInfo **old_result_relations = estate->es_result_relations;
+        int prop_index = pending->node->type == LABEL_KIND_VERTEX ?
+                         vertex_tuple_properties : edge_tuple_properties;
+
+        pending->elemTupleSlot->tts_values[prop_index] = pending->prop;
+        pending->elemTupleSlot->tts_isnull[prop_index] =
+            pending->prop_isNull;
+
+        estate->es_result_relations = &pending->resultRelInfo;
+
+        if (css->base_currentCommandId == GetCurrentCommandId(false))
+        {
+            insert_entity_tuple(pending->resultRelInfo,
+                                pending->elemTupleSlot, estate);
+            CommandCounterIncrement();
+        }
+        else
+        {
+            insert_entity_tuple_cid(pending->resultRelInfo,
+                                    pending->elemTupleSlot, estate,
+                                    css->base_currentCommandId);
+        }
+
+        estate->es_result_relations = old_result_relations;
+
+        /*
+         * Remember the final map for a later input row that reuses this
+         * created path, so ON MATCH SET starts from it rather than the
+         * pattern properties. The pattern properties stay in place for
+         * duplicate detection.
+         */
+        if (path_array != NULL && pending->path_index >= 0 &&
+            path_array[pending->path_index] != NULL)
+        {
+            MemoryContext query_context =
+                MemoryContextSwitchTo(estate->es_query_cxt);
+
+            path_array[pending->path_index]->final_prop =
+                pending->prop_isNull ? (Datum) 0 :
+                datumCopy(pending->prop, false, -1);
+            path_array[pending->path_index]->final_prop_isNull =
+                pending->prop_isNull;
+            path_array[pending->path_index]->has_final_prop = true;
+            MemoryContextSwitchTo(query_context);
+        }
+    }
+    css->pending_inserts = NIL;
+
+    /* Write back bound entities updated above, one update each. */
+    if (bound_items != NIL)
+    {
+        cypher_update_information bound_info = *css->on_create_set_info;
+
+        bound_info.set_items = bound_items;
+        apply_update_list(&css->css, &bound_info);
+    }
+
+    MemoryContextSwitchTo(old_context);
+}
+
 static void process_path(cypher_merge_custom_scan_state *css,
                          path_entry **path_array, bool should_insert)
 {
@@ -295,12 +653,51 @@ static void process_path(cypher_merge_custom_scan_state *css,
     List *list = path->target_nodes;
     ListCell *lc = list_head(list);
 
+    css->on_create_handled = false;
+
+    /*
+     * With ON CREATE SET, defer the inserts until the SET items have been
+     * applied to the created entities in memory. Inserting first and
+     * updating after would expose the intermediate pattern-only property
+     * map to CHECK constraints, which are checked per row version and
+     * cannot be deferred (issue #2658).
+     */
+    if (should_insert && css->on_create_set_info != NULL)
+    {
+        css->defer_inserts = true;
+        css->pending_inserts = NIL;
+    }
+
     /*
      * Create the first vertex. The create_vertex function will
      * create the rest of the path, if necessary.
      */
     merge_vertex(css, lfirst(lc), lnext(list, lc), list,
                  path_array, 0, should_insert);
+
+    if (css->defer_inserts)
+    {
+        /*
+         * Build the path datum first so ON CREATE SET items can read the
+         * path variable; it is rebuilt below with the final properties.
+         */
+        if (path->path_attr_num != InvalidAttrNumber)
+        {
+            ExprContext *econtext = css->css.ss.ps.ps_ExprContext;
+            TupleTableSlot *scantuple = econtext->ecxt_scantuple;
+            int tuple_position = path->path_attr_num - 1;
+
+            if (tuple_position >= 0 &&
+                tuple_position < scantuple->tts_tupleDescriptor->natts)
+            {
+                scantuple->tts_values[tuple_position] =
+                    make_path(css->path_values);
+                scantuple->tts_isnull[tuple_position] = false;
+            }
+        }
+
+        apply_on_create_before_insert(css, path_array);
+    }
 
     /*
      * If this path is a variable, take the list that was accumulated
@@ -366,7 +763,7 @@ static void process_simple_merge(CustomScanState *node)
         process_path(css, NULL, true);
 
         /* ON CREATE SET: path was just created */
-        if (css->on_create_set_info)
+        if (css->on_create_set_info && !css->on_create_handled)
         {
             mark_scan_slot_valid(econtext->ecxt_scantuple);
             apply_update_list(&css->css, css->on_create_set_info);
@@ -790,7 +1187,8 @@ static TupleTableSlot *exec_cypher_merge(CustomScanState *node)
                         mark_scan_slot_valid(econtext->ecxt_scantuple);
 
                         /* ON CREATE SET: path was just created */
-                        if (css->on_create_set_info)
+                        if (css->on_create_set_info &&
+                            !css->on_create_handled)
                             apply_update_list(&css->css,
                                               css->on_create_set_info);
                     }
@@ -896,7 +1294,7 @@ static TupleTableSlot *exec_cypher_merge(CustomScanState *node)
                     mark_scan_slot_valid(econtext->ecxt_scantuple);
 
                     /* ON CREATE SET: path was just created */
-                    if (css->on_create_set_info)
+                    if (css->on_create_set_info && !css->on_create_handled)
                         apply_update_list(&css->css, css->on_create_set_info);
                 }
             }
@@ -1062,7 +1460,7 @@ static TupleTableSlot *exec_cypher_merge(CustomScanState *node)
             mark_scan_slot_valid(econtext->ecxt_scantuple);
 
             /* ON CREATE SET: path was just created */
-            if (css->on_create_set_info)
+            if (css->on_create_set_info && !css->on_create_handled)
                 apply_update_list(&css->css, css->on_create_set_info);
 
             /* mark the create_new_path flag to true. */
@@ -1315,8 +1713,16 @@ static Datum merge_vertex(cypher_merge_custom_scan_state *css,
          */
         if (path_array != NULL && path_array[path_index] != NULL)
         {
-            prop = path_array[path_index]->prop;
-            isNull = path_array[path_index]->prop_isNull;
+            if (!should_insert && path_array[path_index]->has_final_prop)
+            {
+                prop = path_array[path_index]->final_prop;
+                isNull = path_array[path_index]->final_prop_isNull;
+            }
+            else
+            {
+                prop = path_array[path_index]->prop;
+                isNull = path_array[path_index]->prop_isNull;
+            }
         }
         /* otherwise, get them normally */
         else
@@ -1353,7 +1759,12 @@ static Datum merge_vertex(cypher_merge_custom_scan_state *css,
          *    following command to see the updates generated by this instance of
          *    merge.
          */
-        if (should_insert &&
+        if (should_insert && css->defer_inserts)
+        {
+            queue_pending_insert(css, node, resultRelInfo, elemTupleSlot,
+                                 id, (Datum) 0, (Datum) 0, prop, isNull, path_index);
+        }
+        else if (should_insert &&
             css->base_currentCommandId == GetCurrentCommandId(false))
         {
             insert_entity_tuple(resultRelInfo, elemTupleSlot, estate);
@@ -1664,8 +2075,16 @@ static void merge_edge(cypher_merge_custom_scan_state *css,
      */
     if (path_array != NULL && path_array[path_index] != NULL)
     {
-        prop = path_array[path_index]->prop;
-        isNull = path_array[path_index]->prop_isNull;
+        if (!should_insert && path_array[path_index]->has_final_prop)
+        {
+            prop = path_array[path_index]->final_prop;
+            isNull = path_array[path_index]->final_prop_isNull;
+        }
+        else
+        {
+            prop = path_array[path_index]->prop;
+            isNull = path_array[path_index]->prop_isNull;
+        }
     }
     /* otherwise, get them normally */
     else
@@ -1702,7 +2121,12 @@ static void merge_edge(cypher_merge_custom_scan_state *css,
      *    following command to see the updates generated by this instance of
      *    merge.
      */
-    if (should_insert &&
+    if (should_insert && css->defer_inserts)
+    {
+        queue_pending_insert(css, node, resultRelInfo, elemTupleSlot,
+                             id, start_id, end_id, prop, isNull, path_index);
+    }
+    else if (should_insert &&
         css->base_currentCommandId == GetCurrentCommandId(false))
     {
         insert_entity_tuple(resultRelInfo, elemTupleSlot, estate);
