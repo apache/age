@@ -776,6 +776,118 @@ SELECT * FROM cypher('issue_1907', $$ MERGE (a {name: 'Test Node A'})-[r:RELATED
                                       RETURN r $$) AS (r agtype);
 -- should return properties added
 SELECT * FROM cypher('issue_1907', $$ MATCH ()-[r]->() RETURN r $$) AS (r agtype);
+--
+-- Issue #2658: MERGE ... ON CREATE SET must insert the final property
+-- map, so a CHECK constraint satisfied by that map is not failed by the
+-- intermediate pattern-only map.
+--
+SELECT create_graph('merge_check_2658');
+SELECT create_vlabel('merge_check_2658', 'N');
+SELECT create_elabel('merge_check_2658', 'E');
+ALTER TABLE merge_check_2658."N"
+  ADD CONSTRAINT require_must
+  CHECK (properties @> '{"must":true}'::agtype);
+ALTER TABLE merge_check_2658."E"
+  ADD CONSTRAINT require_emust
+  CHECK (properties @> '{"must":true}'::agtype);
+
+-- The reported case.
+SELECT * FROM cypher('merge_check_2658', $$
+  MERGE (n:N {id: 1}) ON CREATE SET n.must = true
+  RETURN n.id, n.must
+$$) AS (id agtype, must agtype);
+
+-- Plus-equal map form.
+SELECT * FROM cypher('merge_check_2658', $$
+  MERGE (n:N {id: 2}) ON CREATE SET n += {must: true, x: 1}
+  RETURN n.id, n.must, n.x
+$$) AS (id agtype, must agtype, x agtype);
+
+-- Map replacement form.
+SELECT * FROM cypher('merge_check_2658', $$
+  MERGE (n:N {id: 3, y: 9}) ON CREATE SET n = {id: 3, must: true}
+  RETURN n.id, n.must, n.y
+$$) AS (id agtype, must agtype, y agtype);
+
+-- Self-referential and bound-variable right-hand sides.
+SELECT * FROM cypher('merge_check_2658', $$
+  MATCH (a:N {id: 1})
+  MERGE (n:N {id: 4})
+    ON CREATE SET n.must = a.must, n.echo = n.id
+  RETURN n.id, n.must, n.echo
+$$) AS (id agtype, must agtype, echo agtype);
+
+-- Multiple items: an intermediate value would violate the constraint,
+-- the final map satisfies it, and a later item reads an earlier one.
+SELECT * FROM cypher('merge_check_2658', $$
+  MATCH (a:N {id: 1})
+  MERGE (n:N {id: 5})
+    ON CREATE SET n.must = false, n.must = true, n.copy = n.must
+  RETURN n.id, n.must, n.copy
+$$) AS (id agtype, must agtype, copy agtype);
+
+-- Edge created by the same MERGE, with a CHECK constraint on the edge.
+SELECT * FROM cypher('merge_check_2658', $$
+  MERGE (a:N {id: 6, must: true})-[e:E {id: 1}]->(b:N {id: 7, must: true})
+    ON CREATE SET e.must = true
+  RETURN a.id, e.must, b.id
+$$) AS (a agtype, emust agtype, b agtype);
+
+-- ON MATCH SET on the existing vertex still works.
+SELECT * FROM cypher('merge_check_2658', $$
+  MERGE (n:N {id: 1}) ON MATCH SET n.x = 2
+  RETURN n.id, n.must, n.x
+$$) AS (id agtype, must agtype, x agtype);
+
+-- A final map that genuinely violates the constraint still fails.
+DO $$
+BEGIN
+    PERFORM * FROM cypher('merge_check_2658', $q$
+      MERGE (n:N {id: 8}) ON CREATE SET n.must = false
+      RETURN n.id
+    $q$) AS (id agtype);
+    RAISE NOTICE 'unexpectedly succeeded';
+EXCEPTION WHEN check_violation THEN
+    RAISE NOTICE 'violated as expected';
+END
+$$;
+
+
+-- Items mixing bound and created entities run in written order.
+SELECT * FROM cypher('merge_check_2658', $$
+  MATCH (a:N {id: 1})
+  MERGE (a)-[:E {must: true}]->(b:N {id: 9, must: true, y: 0})
+    ON CREATE SET a.x = b.y, b.y = 5
+  RETURN a.x, b.y
+$$) AS (x agtype, y agtype);
+
+SELECT * FROM cypher('merge_check_2658', $$
+  MATCH (a:N {id: 1})
+  MERGE (a)-[:E {must: true}]->(b:N {id: 10, must: true})
+    ON CREATE SET a.x = 7, b.z = a.x
+  RETURN a.x, b.z
+$$) AS (x agtype, z agtype);
+
+-- The path variable can be read by ON CREATE SET.
+SELECT * FROM cypher('merge_check_2658', $$
+  MERGE p = (a:N {id: 11, must: true})-[e:E {id: 2, must: true}]->(b:N {id: 12, must: true})
+    ON CREATE SET e.len = length(p)
+  RETURN e.len
+$$) AS (len agtype);
+
+-- A later row reusing a path created by an earlier row starts ON MATCH
+-- SET from the final ON CREATE properties.
+SELECT * FROM cypher('merge_check_2658', $$
+  UNWIND [13, 13] AS i
+  MERGE (n:N {id: i})
+    ON CREATE SET n.must = true
+    ON MATCH SET n.x = 1
+  RETURN n.id, n.must, n.x
+$$) AS (id agtype, must agtype, x agtype);
+
+SELECT drop_graph('merge_check_2658', true);
+
+
 -- cleanup
 SELECT * FROM cypher('issue_1907', $$ MATCH ()-[r]->() DELETE r $$) AS (r agtype);
 -- do it again, but a different way

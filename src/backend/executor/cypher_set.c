@@ -410,6 +410,116 @@ static void update_all_paths(CustomScanState *node, graphid id,
 }
 
 /*
+ * Compute the property map resulting from one SET item applied to
+ * original_properties, evaluating the item's value expression against the
+ * node's expression context. Shared by apply_update_list and by MERGE
+ * ON CREATE SET, which applies items to the not-yet-inserted entity so the
+ * inserted row carries the final properties (issue #2658).
+ */
+agtype_value *cypher_set_altered_properties(CustomScanState *node,
+                                            cypher_update_item *update_item,
+                                            agtype_value *original_properties)
+{
+    ExprContext *econtext = node->ss.ps.ps_ExprContext;
+    TupleTableSlot *scanTupleSlot = econtext->ecxt_scantuple;
+    agtype *new_property_value = NULL;
+    bool remove_property;
+
+    /*
+     * Determine if the property should be removed. This will be because
+     * this is a REMOVE clause or the variable references a variable that is
+     * NULL. It will be possible for a variable to be NULL when OPTIONAL
+     * MATCH is implemented.
+     *
+     * If prop_expr is set (used by MERGE ON CREATE/MATCH SET), evaluate
+     * the expression directly rather than reading from the scan tuple.
+     * The planner may have stripped the target entry at prop_position.
+     */
+    if (update_item->remove_item)
+    {
+        remove_property = true;
+    }
+    else if (update_item->prop_expr != NULL)
+    {
+        ExprState *expr_state;
+        Datum val;
+        bool isnull;
+
+        /*
+         * Use the pre-initialized ExprState if available (set during
+         * plan init in begin_cypher_merge). Fall back to per-row init
+         * for callers that haven't pre-initialized (e.g. plain SET).
+         */
+        if (update_item->prop_expr_state != NULL)
+        {
+            expr_state = update_item->prop_expr_state;
+        }
+        else
+        {
+            expr_state = ExecInitExpr((Expr *)update_item->prop_expr,
+                                      (PlanState *)node);
+        }
+        val = ExecEvalExpr(expr_state, econtext, &isnull);
+        remove_property = isnull;
+
+        if (!isnull)
+        {
+            new_property_value = DATUM_GET_AGTYPE_P(val);
+        }
+    }
+    else
+    {
+        remove_property =
+            scanTupleSlot->tts_isnull[update_item->prop_position - 1];
+    }
+
+    /*
+     * If we need to remove the property, set the value to NULL. Otherwise
+     * fetch the evaluated expression from the tuple slot.
+     */
+    if (remove_property)
+    {
+        new_property_value = NULL;
+    }
+    else if (update_item->prop_expr == NULL)
+    {
+        new_property_value = DATUM_GET_AGTYPE_P(
+            scanTupleSlot->tts_values[update_item->prop_position - 1]);
+    }
+
+    /* Alter the properties Agtype value. */
+    if (update_item->prop_name != NULL &&
+        strcmp(update_item->prop_name, "") != 0)
+    {
+        return alter_property_value(original_properties,
+                                    update_item->prop_name,
+                                    new_property_value,
+                                    remove_property);
+    }
+    else
+    {
+        agtype_value *altered_properties;
+
+        altered_properties = alter_properties(
+            update_item->is_add ? original_properties : NULL,
+            new_property_value);
+
+        /*
+         * For SET clause with plus-equal operator, nulls are not removed
+         * from the map during transformation because they are required in
+         * the executor to alter (merge) properties correctly. Only after
+         * that step, they can be removed.
+         */
+        if (update_item->is_add)
+        {
+            remove_null_from_agtype_object(altered_properties);
+        }
+
+        return altered_properties;
+    }
+}
+
+/*
  * Core SET logic that can be called from any executor (SET, MERGE, etc.).
  * Takes the CustomScanState for expression context and a
  * cypher_update_information describing which properties to set.
@@ -482,12 +592,10 @@ void apply_update_list(CustomScanState *node,
         agtype_value *id;
         agtype_value *label;
         agtype *original_entity;
-        agtype *new_property_value = NULL;
         TupleTableSlot *slot;
         ResultRelInfo *resultRelInfo;
         ScanKeyData scan_keys[1];
         TableScanDesc scan_desc;
-        bool remove_property;
         char *label_name;
         cypher_update_item *update_item;
         Datum new_entity;
@@ -540,92 +648,8 @@ void apply_update_list(CustomScanState *node,
         original_properties = GET_AGTYPE_VALUE_OBJECT_VALUE(original_entity_value,
                                                             "properties");
 
-        /*
-         * Determine if the property should be removed. This will be because
-         * this is a REMOVE clause or the variable references a variable that is
-         * NULL. It will be possible for a variable to be NULL when OPTIONAL
-         * MATCH is implemented.
-         *
-         * If prop_expr is set (used by MERGE ON CREATE/MATCH SET), evaluate
-         * the expression directly rather than reading from the scan tuple.
-         * The planner may have stripped the target entry at prop_position.
-         */
-        if (update_item->remove_item)
-        {
-            remove_property = true;
-        }
-        else if (update_item->prop_expr != NULL)
-        {
-            ExprState *expr_state;
-            Datum val;
-            bool isnull;
-
-            /*
-             * Use the pre-initialized ExprState if available (set during
-             * plan init in begin_cypher_merge). Fall back to per-row init
-             * for callers that haven't pre-initialized (e.g. plain SET).
-             */
-            if (update_item->prop_expr_state != NULL)
-            {
-                expr_state = update_item->prop_expr_state;
-            }
-            else
-            {
-                expr_state = ExecInitExpr((Expr *)update_item->prop_expr,
-                                          (PlanState *)node);
-            }
-            val = ExecEvalExpr(expr_state, econtext, &isnull);
-            remove_property = isnull;
-
-            if (!isnull)
-            {
-                new_property_value = DATUM_GET_AGTYPE_P(val);
-            }
-        }
-        else
-        {
-            remove_property = scanTupleSlot->tts_isnull[update_item->prop_position - 1];
-        }
-
-        /*
-         * If we need to remove the property, set the value to NULL. Otherwise
-         * fetch the evaluated expression from the tuple slot.
-         */
-        if (remove_property)
-        {
-            new_property_value = NULL;
-        }
-        else if (update_item->prop_expr == NULL)
-        {
-            new_property_value = DATUM_GET_AGTYPE_P(scanTupleSlot->tts_values[update_item->prop_position - 1]);
-        }
-
-        /* Alter the properties Agtype value. */
-        if (update_item->prop_name != NULL &&
-            strcmp(update_item->prop_name, "") != 0)
-        {
-            altered_properties = alter_property_value(original_properties,
-                                                      update_item->prop_name,
-                                                      new_property_value,
-                                                      remove_property);
-        }
-        else
-        {
-            altered_properties = alter_properties(
-                update_item->is_add ? original_properties : NULL,
-                new_property_value);
-
-            /*
-             * For SET clause with plus-equal operator, nulls are not removed
-             * from the map during transformation because they are required in
-             * the executor to alter (merge) properties correctly. Only after
-             * that step, they can be removed.
-             */
-            if (update_item->is_add)
-            {
-                remove_null_from_agtype_object(altered_properties);
-            }
-        }
+        altered_properties = cypher_set_altered_properties(
+            node, update_item, original_properties);
 
         resultRelInfo = create_entity_result_rel_info(
             estate, set_info->graph_name, label_name);
