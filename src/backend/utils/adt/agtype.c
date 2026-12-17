@@ -6283,6 +6283,32 @@ static Datum get_vertex(const char *graph, const char *vertex_label,
     return result;
 }
 
+/*
+ * Helper for age_startnode() and age_endnode(). The first argument is the
+ * graph name, which the transform layer injects. It is not user-visible in
+ * Cypher, but these functions can also be called directly from SQL, so it
+ * must be validated with real checks (Assert() is compiled out in production
+ * builds). Returns a palloc'd, NUL-terminated copy of the graph name.
+ */
+static char *get_graph_name_arg(agtype *agt_arg, const char *funcname)
+{
+    agtype_value *agtv_name = NULL;
+
+    if (!AGT_ROOT_IS_SCALAR(agt_arg))
+        ereport(ERROR, (errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+                        errmsg("%s() graph name must be a scalar string",
+                               funcname)));
+
+    agtv_name = get_ith_agtype_value_from_container(&agt_arg->root, 0);
+
+    if (agtv_name == NULL || agtv_name->type != AGTV_STRING)
+        ereport(ERROR, (errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+                        errmsg("%s() graph name must be a string",
+                               funcname)));
+
+    return pnstrdup(agtv_name->val.string.val, agtv_name->val.string.len);
+}
+
 PG_FUNCTION_INFO_V1(age_startnode);
 
 Datum age_startnode(PG_FUNCTION_ARGS)
@@ -6303,14 +6329,8 @@ Datum age_startnode(PG_FUNCTION_ARGS)
     if (PG_ARGISNULL(1))
         PG_RETURN_NULL();
 
-    /* get the graph name */
-    agt_arg = AG_GET_ARG_AGTYPE_P(0);
-    /* it must be a scalar and must be a string */
-    Assert(AGT_ROOT_IS_SCALAR(agt_arg));
-    agtv_object = get_ith_agtype_value_from_container(&agt_arg->root, 0);
-    Assert(agtv_object->type == AGTV_STRING);
-    graph_name = pnstrdup(agtv_object->val.string.val,
-                          agtv_object->val.string.len);
+    /* get the graph name, validating that it is a string */
+    graph_name = get_graph_name_arg(AG_GET_ARG_AGTYPE_P(0), "startNode");
 
     /* get the edge */
     agt_arg = AG_GET_ARG_AGTYPE_P(1);
@@ -6334,7 +6354,7 @@ Datum age_startnode(PG_FUNCTION_ARGS)
     agtv_value = GET_AGTYPE_VALUE_OBJECT_VALUE(agtv_object, "start_id");
     /* it must not be null and must be an integer */
     Assert(agtv_value != NULL);
-    Assert(agtv_value->type = AGTV_INTEGER);
+    Assert(agtv_value->type == AGTV_INTEGER);
     start_id = agtv_value->val.int_value;
 
     /* get the label */
@@ -6369,14 +6389,8 @@ Datum age_endnode(PG_FUNCTION_ARGS)
     if (PG_ARGISNULL(1))
         PG_RETURN_NULL();
 
-    /* get the graph name */
-    agt_arg = AG_GET_ARG_AGTYPE_P(0);
-    /* it must be a scalar and must be a string */
-    Assert(AGT_ROOT_IS_SCALAR(agt_arg));
-    agtv_object = get_ith_agtype_value_from_container(&agt_arg->root, 0);
-    Assert(agtv_object->type == AGTV_STRING);
-    graph_name = pnstrdup(agtv_object->val.string.val,
-                          agtv_object->val.string.len);
+    /* get the graph name, validating that it is a string */
+    graph_name = get_graph_name_arg(AG_GET_ARG_AGTYPE_P(0), "endNode");
 
     /* get the edge */
     agt_arg = AG_GET_ARG_AGTYPE_P(1);
@@ -6400,7 +6414,7 @@ Datum age_endnode(PG_FUNCTION_ARGS)
     agtv_value = GET_AGTYPE_VALUE_OBJECT_VALUE(agtv_object, "end_id");
     /* it must not be null and must be an integer */
     Assert(agtv_value != NULL);
-    Assert(agtv_value->type = AGTV_INTEGER);
+    Assert(agtv_value->type == AGTV_INTEGER);
     end_id = agtv_value->val.int_value;
 
     /* get the label */

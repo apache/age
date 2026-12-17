@@ -230,7 +230,8 @@ REGRESS = scan \
           agtype_jsonb_cast \
           containment_selectivity \
           subgraph \
-          extension_security
+          extension_security \
+          node_func_args
 
 ifneq ($(EXTRA_TESTS),)
   REGRESS += $(EXTRA_TESTS)
