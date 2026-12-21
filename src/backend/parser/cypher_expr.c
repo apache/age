@@ -2261,6 +2261,18 @@ static Node *transform_FuncCall(cypher_parsestate *cpstate, FuncCall *fn)
 
         if (function_exists(ag_name, "age"))
         {
+            /* avg() projects float8 through WITH. Its cast to agtype is
+             * explicit, so normalize only the Cypher sum argument here. */
+            if (strcmp(ag_name, "age_sum") == 0 && list_length(targs) == 1 &&
+                exprType(linitial(targs)) == FLOAT8OID)
+            {
+                Oid cast_oid = get_ag_func_oid("float8_to_agtype", 1, FLOAT8OID);
+
+                targs = list_make1(makeFuncExpr(cast_oid, AGTYPEOID, targs,
+                                               InvalidOid, InvalidOid,
+                                               COERCE_EXPLICIT_CAST));
+            }
+
             /* qualify the name with our schema name */
             fname = list_make2(makeString("ag_catalog"), makeString(ag_name));
 

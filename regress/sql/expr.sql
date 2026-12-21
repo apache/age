@@ -2742,6 +2742,8 @@ AS (avg agtype, sum agtype, sum_divided_by_count agtype, count agtype, count_sta
 -- should return null
 SELECT * FROM cypher('UCSC', $$ RETURN avg(NULL) $$) AS (avg agtype);
 SELECT * FROM cypher('UCSC', $$ RETURN sum(NULL) $$) AS (sum agtype);
+-- avg() projects a float8 through WITH.
+SELECT * FROM cypher('UCSC', $$ WITH avg(1) AS mean RETURN sum(mean) $$) AS (total agtype);
 -- should return 0
 SELECT * FROM cypher('UCSC', $$ RETURN count(NULL) $$) AS (count agtype);
 -- should fail
