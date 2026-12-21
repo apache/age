@@ -1318,6 +1318,96 @@ NOTICE:  graph "issue_2493_set" has been dropped
 (1 row)
 
 --
+-- SET through one alias must be visible through another alias for the
+-- same entity in the same row (issue #2666).
+--
+SELECT create_graph('cypher_set_2666');
+NOTICE:  graph "cypher_set_2666" has been created
+ create_graph 
+--------------
+ 
+(1 row)
+
+SELECT * FROM cypher('cypher_set_2666', $$CREATE (a:V {k: 1})-[:R {k: true}]->(b:V)$$) AS (a agtype);
+ a 
+---
+(0 rows)
+
+SELECT * FROM cypher('cypher_set_2666', $$
+    MATCH (a)-[r:R]->(b)
+    MATCH ()-[s:R]->()
+    SET s.k = false
+    RETURN r.k, s.k
+$$) AS (a agtype, b agtype);
+   a   |   b   
+-------+-------
+ false | false
+(1 row)
+
+SELECT * FROM cypher('cypher_set_2666', $$
+    MATCH (x:V)
+    MATCH (y:V)
+    WHERE id(x) = id(y) AND x.k = 1
+    SET y.k = 42
+    RETURN x.k, y.k
+$$) AS (a agtype, b agtype);
+ a  | b  
+----+----
+ 42 | 42
+(1 row)
+
+-- A different relationship with the same label must be left alone, and
+-- the whole alias must come back with its identity fields intact.
+SELECT * FROM cypher('cypher_set_2666', $$CREATE ()-[:R {k: 'other'}]->()$$) AS (a agtype);
+ a 
+---
+(0 rows)
+
+SELECT * FROM cypher('cypher_set_2666', $$
+    MATCH (a)-[r:R {k: false}]->(b)
+    MATCH ()-[s:R {k: false}]->()
+    SET s.k = true
+    RETURN r, r.k, s.k
+$$) AS (a agtype, b agtype, c agtype);
+                                                                a                                                                |  b   |  c   
+---------------------------------------------------------------------------------------------------------------------------------+------+------
+ {"id": 1125899906842625, "label": "R", "end_id": 844424930131970, "start_id": 844424930131969, "properties": {"k": true}}::edge | true | true
+(1 row)
+
+SELECT * FROM cypher('cypher_set_2666', $$
+    MATCH ()-[s:R {k: 'other'}]->()
+    RETURN s.k
+$$) AS (a agtype);
+    a    
+---------
+ "other"
+(1 row)
+
+-- Path and alias in the same row both observe the update.
+SELECT * FROM cypher('cypher_set_2666', $$
+    MATCH p = (a)-[r:R {k: true}]->(b)
+    MATCH ()-[s:R {k: true}]->()
+    SET s.k = false
+    RETURN r.k, s.k, p
+$$) AS (a agtype, b agtype, c agtype);
+   a   |   b   |                                                                                                                                         c                                                                                                                                         
+-------+-------+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ false | false | [{"id": 844424930131969, "label": "V", "properties": {"k": 42}}::vertex, {"id": 1125899906842625, "label": "R", "end_id": 844424930131970, "start_id": 844424930131969, "properties": {"k": false}}::edge, {"id": 844424930131970, "label": "V", "properties": {}}::vertex]::path
+(1 row)
+
+SELECT drop_graph('cypher_set_2666', true);
+NOTICE:  drop cascades to 4 other objects
+DETAIL:  drop cascades to table cypher_set_2666._ag_label_vertex
+drop cascades to table cypher_set_2666._ag_label_edge
+drop cascades to table cypher_set_2666."V"
+drop cascades to table cypher_set_2666."R"
+NOTICE:  graph "cypher_set_2666" has been dropped
+ drop_graph 
+------------
+ 
+(1 row)
+
+--
 -- Clean up
 --
 DROP TABLE tbl;

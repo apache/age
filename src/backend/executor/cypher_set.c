@@ -22,6 +22,7 @@
 #include "common/hashfn.h"
 #include "executor/executor.h"
 #include "executor/nodeModifyTable.h"
+#include "funcapi.h"
 #include "storage/bufmgr.h"
 #include "utils/rls.h"
 
@@ -356,37 +357,112 @@ static agtype_value *replace_entity_in_path(agtype_value *path,
 }
 
 /*
- * When a vertex or edge is updated, we need to update the vertex
- * or edge if it is contained within a path. Scan through scanTupleSlot
- * to find all paths and check if they need to be updated.
+ * When a vertex or edge is updated, every reference to it in the current
+ * row must observe the new state. The same entity can appear under another
+ * variable (for example, two MATCH clauses binding the same relationship)
+ * or within a path. Scan through scanTupleSlot and replace any top-level
+ * vertex or edge with a matching graphid, as well as any path containing
+ * the entity. Without this, reading the entity through a different alias
+ * after SET/REMOVE returns the stale pre-update value (issue #2666).
+ *
+ * Only the entity being updated is guaranteed to be agtype in the scan
+ * tuple. Other aliases for the same entity can still be the composite
+ * vertex/edge types, so those must be checked too; scanning agtype
+ * columns alone misses them.
  */
-static void update_all_paths(CustomScanState *node, graphid id,
-                             agtype *updated_entity)
+static void update_entity_references(CustomScanState *node, graphid id,
+                                     agtype *updated_entity)
 {
     ExprContext *econtext = node->ss.ps.ps_ExprContext;
     TupleTableSlot *scanTupleSlot = econtext->ecxt_scantuple;
+    agtype_value *updated_entity_value;
+    Datum updated_properties_datum = (Datum) 0;
+    bool updated_is_vertex;
     int i;
+
+    updated_entity_value =
+        get_ith_agtype_value_from_container(&updated_entity->root, 0);
+    updated_is_vertex = (updated_entity_value->type == AGTV_VERTEX);
 
     for (i = 0; i < scanTupleSlot->tts_tupleDescriptor->natts; i++)
     {
         agtype *original_entity;
         agtype_value *original_entity_value;
+        Oid atttypid;
 
-        /* skip nulls */
-        if (TupleDescAttr(scanTupleSlot->tts_tupleDescriptor, i)->atttypid != AGTYPEOID)
+        if (scanTupleSlot->tts_isnull[i])
         {
             continue;
         }
 
-        /* skip non agtype values */
-        if (scanTupleSlot->tts_isnull[i])
+        atttypid =
+            TupleDescAttr(scanTupleSlot->tts_tupleDescriptor, i)->atttypid;
+
+        if ((updated_is_vertex && atttypid == VERTEXOID) ||
+            (!updated_is_vertex && atttypid == EDGEOID))
+        {
+            /*
+             * Composite vertex (id, label, properties) or edge (id, label,
+             * end_id, start_id, properties). If it is the updated entity,
+             * replace its properties with the new ones.
+             */
+            HeapTupleHeader rec;
+            TupleDesc tupdesc;
+            HeapTupleData tuple;
+            Datum *values;
+            bool *nulls;
+            int properties_index;
+
+            rec = DatumGetHeapTupleHeader(scanTupleSlot->tts_values[i]);
+            tupdesc = lookup_rowtype_tupdesc(atttypid,
+                                             HeapTupleHeaderGetTypMod(rec));
+
+            tuple.t_len = HeapTupleHeaderGetDatumLength(rec);
+            tuple.t_data = rec;
+            tuple.t_tableOid = InvalidOid;
+
+            values = (Datum *) palloc(tupdesc->natts * sizeof(Datum));
+            nulls = (bool *) palloc(tupdesc->natts * sizeof(bool));
+            heap_deform_tuple(&tuple, tupdesc, values, nulls);
+
+            /* properties is field 3 of vertex and field 5 of edge */
+            properties_index = updated_is_vertex ? 2 : 4;
+
+            if (!nulls[0] && DATUM_GET_GRAPHID(values[0]) == id)
+            {
+                HeapTuple new_tuple;
+
+                if (updated_properties_datum == (Datum) 0)
+                {
+                    agtype_value *updated_properties;
+
+                    updated_properties = GET_AGTYPE_VALUE_OBJECT_VALUE(
+                        updated_entity_value, "properties");
+                    updated_properties_datum = AGTYPE_P_GET_DATUM(
+                        agtype_value_to_agtype(updated_properties));
+                }
+
+                values[properties_index] = updated_properties_datum;
+                nulls[properties_index] = false;
+
+                new_tuple = heap_form_tuple(tupdesc, values, nulls);
+                scanTupleSlot->tts_values[i] = HeapTupleGetDatum(new_tuple);
+            }
+
+            ReleaseTupleDesc(tupdesc);
+            pfree(values);
+            pfree(nulls);
+            continue;
+        }
+
+        if (atttypid != AGTYPEOID)
         {
             continue;
         }
 
         original_entity = DATUM_GET_AGTYPE_P(scanTupleSlot->tts_values[i]);
 
-        /* if the value is not a scalar type, its not a path */
+        /* vertices, edges, and paths are scalar agtype values */
         if (!AGTYPE_CONTAINER_IS_SCALAR(&original_entity->root))
         {
             continue;
@@ -394,8 +470,20 @@ static void update_all_paths(CustomScanState *node, graphid id,
 
         original_entity_value = get_ith_agtype_value_from_container(&original_entity->root, 0);
 
-        /* we found a path */
-        if (original_entity_value->type == AGTV_PATH)
+        if (original_entity_value->type == updated_entity_value->type)
+        {
+            agtype_value *original_id;
+
+            original_id = GET_AGTYPE_VALUE_OBJECT_VALUE(original_entity_value,
+                                                        "id");
+
+            if (original_id != NULL && original_id->val.int_value == id)
+            {
+                scanTupleSlot->tts_values[i] =
+                    AGTYPE_P_GET_DATUM(updated_entity);
+            }
+        }
+        else if (original_entity_value->type == AGTV_PATH)
         {
             /* check if the path contains the entity. */
             if (check_path(original_entity_value, id))
@@ -717,12 +805,13 @@ void apply_update_list(CustomScanState *node,
         scanTupleSlot->tts_values[update_item->entity_position - 1] = new_entity;
 
         /*
-         * If the tuple table slot has paths, we need to inspect them to see if
-         * the updated entity is contained within them and replace the entity
-         * if it is.
+         * Keep every reference to this entity in the current row in sync:
+         * other aliases for the same vertex or edge, and paths containing
+         * it, must not keep the pre-update value.
          */
-        update_all_paths(node,
-                         id->val.int_value, DATUM_GET_AGTYPE_P(new_entity));
+        update_entity_references(node,
+                                 id->val.int_value,
+                                 DATUM_GET_AGTYPE_P(new_entity));
 
         /*
          * If the last update index for the entity is equal to the current loop
