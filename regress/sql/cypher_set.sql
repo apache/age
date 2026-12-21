@@ -592,6 +592,49 @@ $$) as (persisted agtype);
 SELECT drop_graph('issue_2493_set', true);
 
 --
+-- SET through one alias must be visible through another alias for the
+-- same entity in the same row (issue #2666).
+--
+SELECT create_graph('cypher_set_2666');
+SELECT * FROM cypher('cypher_set_2666', $$CREATE (a:V {k: 1})-[:R {k: true}]->(b:V)$$) AS (a agtype);
+SELECT * FROM cypher('cypher_set_2666', $$
+    MATCH (a)-[r:R]->(b)
+    MATCH ()-[s:R]->()
+    SET s.k = false
+    RETURN r.k, s.k
+$$) AS (a agtype, b agtype);
+SELECT * FROM cypher('cypher_set_2666', $$
+    MATCH (x:V)
+    MATCH (y:V)
+    WHERE id(x) = id(y) AND x.k = 1
+    SET y.k = 42
+    RETURN x.k, y.k
+$$) AS (a agtype, b agtype);
+
+-- A different relationship with the same label must be left alone, and
+-- the whole alias must come back with its identity fields intact.
+SELECT * FROM cypher('cypher_set_2666', $$CREATE ()-[:R {k: 'other'}]->()$$) AS (a agtype);
+SELECT * FROM cypher('cypher_set_2666', $$
+    MATCH (a)-[r:R {k: false}]->(b)
+    MATCH ()-[s:R {k: false}]->()
+    SET s.k = true
+    RETURN r, r.k, s.k
+$$) AS (a agtype, b agtype, c agtype);
+SELECT * FROM cypher('cypher_set_2666', $$
+    MATCH ()-[s:R {k: 'other'}]->()
+    RETURN s.k
+$$) AS (a agtype);
+
+-- Path and alias in the same row both observe the update.
+SELECT * FROM cypher('cypher_set_2666', $$
+    MATCH p = (a)-[r:R {k: true}]->(b)
+    MATCH ()-[s:R {k: true}]->()
+    SET s.k = false
+    RETURN r.k, s.k, p
+$$) AS (a agtype, b agtype, c agtype);
+SELECT drop_graph('cypher_set_2666', true);
+
+--
 -- Clean up
 --
 DROP TABLE tbl;

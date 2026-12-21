@@ -136,6 +136,40 @@ SELECT * FROM cypher('cypher_remove', $$CREATE ()-[:edge_multi_property { i: 5, 
 SELECT * FROM cypher('cypher_remove', $$MATCH ()-[e:edge_multi_property]-() RETURN e$$) AS (a agtype);
 SELECT * FROM cypher('cypher_remove', $$MATCH ()-[e:edge_multi_property]-() REMOVE e.i, e.j RETURN e$$) AS (a agtype);
 
+--
+-- REMOVE through one alias must be visible through another alias for the
+-- same entity in the same row (issue #2666). The first graph reads the
+-- relationship through r, the second through s; both must return null.
+--
+SELECT create_graph('cypher_remove_2666_left');
+SELECT create_graph('cypher_remove_2666_right');
+SELECT * FROM cypher('cypher_remove_2666_left', $$CREATE (a)-[:R {k: true}]->(b)$$) AS (a agtype);
+SELECT * FROM cypher('cypher_remove_2666_right', $$CREATE (b), (a)-[:R {k: true}]->(b)$$) AS (a agtype);
+SELECT * FROM cypher('cypher_remove_2666_left', $$
+    MATCH (a)-[r:R]->(b)
+    MATCH ()-[s:R]->()
+    REMOVE s.k
+    RETURN CASE WHEN id(a) < id(b) THEN r.k ELSE s.k END
+$$) AS (a agtype);
+SELECT * FROM cypher('cypher_remove_2666_right', $$
+    MATCH (a)-[r:R]->(b)
+    MATCH ()-[s:R]->()
+    REMOVE s.k
+    RETURN CASE WHEN id(a) < id(b) THEN r.k ELSE s.k END
+$$) AS (a agtype);
+
+-- Same check for a vertex bound by two MATCH clauses.
+SELECT * FROM cypher('cypher_remove_2666_left', $$CREATE (:V {k: 1, keep: 'a'})$$) AS (a agtype);
+SELECT * FROM cypher('cypher_remove_2666_left', $$
+    MATCH (x:V {keep: 'a'})
+    MATCH (y:V)
+    WHERE id(x) = id(y)
+    REMOVE y.k
+    RETURN x.k, y.k, x.keep
+$$) AS (a agtype, b agtype, c agtype);
+SELECT drop_graph('cypher_remove_2666_left', true);
+SELECT drop_graph('cypher_remove_2666_right', true);
+
 --Errors
 SELECT * FROM cypher('cypher_remove', $$REMOVE n.i$$) AS (a agtype);
 

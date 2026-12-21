@@ -457,6 +457,98 @@ SELECT * FROM cypher('cypher_remove', $$MATCH ()-[e:edge_multi_property]-() REMO
  {"id": 3659174697238529, "label": "edge_multi_property", "end_id": 281474976710664, "start_id": 281474976710663, "properties": {}}::edge
 (2 rows)
 
+--
+-- REMOVE through one alias must be visible through another alias for the
+-- same entity in the same row (issue #2666). The first graph reads the
+-- relationship through r, the second through s; both must return null.
+--
+SELECT create_graph('cypher_remove_2666_left');
+NOTICE:  graph "cypher_remove_2666_left" has been created
+ create_graph 
+--------------
+ 
+(1 row)
+
+SELECT create_graph('cypher_remove_2666_right');
+NOTICE:  graph "cypher_remove_2666_right" has been created
+ create_graph 
+--------------
+ 
+(1 row)
+
+SELECT * FROM cypher('cypher_remove_2666_left', $$CREATE (a)-[:R {k: true}]->(b)$$) AS (a agtype);
+ a 
+---
+(0 rows)
+
+SELECT * FROM cypher('cypher_remove_2666_right', $$CREATE (b), (a)-[:R {k: true}]->(b)$$) AS (a agtype);
+ a 
+---
+(0 rows)
+
+SELECT * FROM cypher('cypher_remove_2666_left', $$
+    MATCH (a)-[r:R]->(b)
+    MATCH ()-[s:R]->()
+    REMOVE s.k
+    RETURN CASE WHEN id(a) < id(b) THEN r.k ELSE s.k END
+$$) AS (a agtype);
+ a 
+---
+ 
+(1 row)
+
+SELECT * FROM cypher('cypher_remove_2666_right', $$
+    MATCH (a)-[r:R]->(b)
+    MATCH ()-[s:R]->()
+    REMOVE s.k
+    RETURN CASE WHEN id(a) < id(b) THEN r.k ELSE s.k END
+$$) AS (a agtype);
+ a 
+---
+ 
+(1 row)
+
+-- Same check for a vertex bound by two MATCH clauses.
+SELECT * FROM cypher('cypher_remove_2666_left', $$CREATE (:V {k: 1, keep: 'a'})$$) AS (a agtype);
+ a 
+---
+(0 rows)
+
+SELECT * FROM cypher('cypher_remove_2666_left', $$
+    MATCH (x:V {keep: 'a'})
+    MATCH (y:V)
+    WHERE id(x) = id(y)
+    REMOVE y.k
+    RETURN x.k, y.k, x.keep
+$$) AS (a agtype, b agtype, c agtype);
+ a | b |  c  
+---+---+-----
+   |   | "a"
+(1 row)
+
+SELECT drop_graph('cypher_remove_2666_left', true);
+NOTICE:  drop cascades to 4 other objects
+DETAIL:  drop cascades to table cypher_remove_2666_left._ag_label_vertex
+drop cascades to table cypher_remove_2666_left._ag_label_edge
+drop cascades to table cypher_remove_2666_left."R"
+drop cascades to table cypher_remove_2666_left."V"
+NOTICE:  graph "cypher_remove_2666_left" has been dropped
+ drop_graph 
+------------
+ 
+(1 row)
+
+SELECT drop_graph('cypher_remove_2666_right', true);
+NOTICE:  drop cascades to 3 other objects
+DETAIL:  drop cascades to table cypher_remove_2666_right._ag_label_vertex
+drop cascades to table cypher_remove_2666_right._ag_label_edge
+drop cascades to table cypher_remove_2666_right."R"
+NOTICE:  graph "cypher_remove_2666_right" has been dropped
+ drop_graph 
+------------
+ 
+(1 row)
+
 --Errors
 SELECT * FROM cypher('cypher_remove', $$REMOVE n.i$$) AS (a agtype);
 ERROR:  REMOVE cannot be the first clause in a Cypher query
