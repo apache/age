@@ -596,6 +596,30 @@ $$) AS r(result agtype);
 SELECT * FROM cypher('expr', $$
 RETURN "abcdefghijklmnopqrstuvwxyz" CONTAINS NULL
 $$) AS r(result agtype);
+-- operands that are not agtype are cast to agtype (issue #2665)
+SELECT create_graph('issue_2665');
+SELECT * FROM cypher('issue_2665', $$
+CREATE (:A {name: 'a'})-[:R]->(:B {name: 'b'})
+$$) AS r(result agtype);
+SELECT * FROM cypher('issue_2665', $$
+MATCH (n:A) RETURN id(n) STARTS WITH '1', id(n) ENDS WITH '1', id(n) CONTAINS '1'
+$$) AS r(starts agtype, ends agtype, contains agtype);
+SELECT * FROM cypher('issue_2665', $$
+MATCH (n:A) RETURN '1' STARTS WITH id(n), '1' ENDS WITH id(n), '1' CONTAINS id(n)
+$$) AS r(starts agtype, ends agtype, contains agtype);
+SELECT * FROM cypher('issue_2665', $$
+MATCH (n) WHERE id(n) STARTS WITH '1' RETURN n
+$$) AS r(result agtype);
+SELECT * FROM cypher('issue_2665', $$
+MATCH ()-[e]->() WHERE start_id(e) CONTAINS '1' OR end_id(e) CONTAINS '1' RETURN e
+$$) AS r(result agtype);
+SELECT * FROM cypher('issue_2665', $$
+MATCH (n:A) WITH n, id(n) AS nid WHERE NOT nid STARTS WITH '1' RETURN n.name
+$$) AS r(result agtype);
+SELECT * FROM cypher('issue_2665', $$
+MATCH (n:A) RETURN (n.name IS NULL) STARTS WITH 't'
+$$) AS r(result agtype);
+SELECT * FROM drop_graph('issue_2665', true);
 
 --
 -- Test =~ aka regular expression comparisons
