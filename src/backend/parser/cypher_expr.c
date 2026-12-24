@@ -1593,6 +1593,7 @@ static Node *transform_A_Indirection(cypher_parsestate *cpstate,
 static Node *transform_cypher_string_match(cypher_parsestate *cpstate,
                                            cypher_string_match *csm_node)
 {
+    ParseState *pstate = (ParseState *)cpstate;
     Node *expr;
     FuncExpr *func_expr;
     Oid func_access_oid;
@@ -1619,8 +1620,12 @@ static Node *transform_cypher_string_match(cypher_parsestate *cpstate,
     func_access_oid = get_ag_func_oid(func_name, 2, AGTYPEOID, AGTYPEOID);
 
     expr = transform_cypher_expr_recurse(cpstate, csm_node->lhs);
+    expr = coerce_expr_flexible(pstate, expr, exprType(expr), AGTYPEOID, -1,
+                                true);
     args = lappend(args, expr);
     expr = transform_cypher_expr_recurse(cpstate, csm_node->rhs);
+    expr = coerce_expr_flexible(pstate, expr, exprType(expr), AGTYPEOID, -1,
+                                true);
     args = lappend(args, expr);
 
     func_expr = makeFuncExpr(func_access_oid, AGTYPEOID, args, InvalidOid,
