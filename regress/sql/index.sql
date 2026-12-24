@@ -469,6 +469,27 @@ DROP TABLE agtype_btree_test;
 COMMIT;
 
 --
+-- Section 6: Agtype hash index with numerically equal integers and floats
+--
+BEGIN;
+SET LOCAL enable_seqscan = off;
+SET LOCAL enable_bitmapscan = off;
+
+CREATE TEMP TABLE agtype_hash_test (value agtype);
+INSERT INTO agtype_hash_test VALUES ('1'), ('1.0'), ('2'), ('0'), ('-0.0');
+CREATE INDEX agtype_hash_test_idx ON agtype_hash_test USING hash (value);
+ANALYZE agtype_hash_test;
+
+EXPLAIN (COSTS OFF)
+SELECT value FROM agtype_hash_test WHERE value = '1.0'::agtype;
+SELECT value FROM agtype_hash_test WHERE value = '1.0'::agtype ORDER BY format('%s', value) COLLATE "C";
+SELECT value FROM agtype_hash_test WHERE value = '1'::agtype ORDER BY format('%s', value) COLLATE "C";
+SELECT value FROM agtype_hash_test WHERE value = '-0.0'::agtype ORDER BY format('%s', value) COLLATE "C";
+
+DROP TABLE agtype_hash_test;
+COMMIT;
+
+--
 -- General Cleanup
 --
 SELECT drop_graph('cypher_index', true);

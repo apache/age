@@ -1971,8 +1971,12 @@ void agtype_hash_scalar_value(const agtype_value *scalar_val, uint32 *hash)
         tmp = scalar_val->val.boolean ? 0x02 : 0x04;
         break;
     case AGTV_INTEGER:
+        /*
+         * Integers compare equal to floats of the same value, so hash them
+         * as floats to give equal values equal hash codes.
+         */
         tmp = DatumGetUInt32(DirectFunctionCall1(
-            hashint8, Int64GetDatum(scalar_val->val.int_value)));
+            hashfloat8, Float8GetDatum((float8)scalar_val->val.int_value)));
         break;
     case AGTV_FLOAT:
         tmp = DatumGetUInt32(DirectFunctionCall1(
@@ -2031,8 +2035,10 @@ void agtype_hash_scalar_value_extended(const agtype_value *scalar_val,
         }
         break;
     case AGTV_INTEGER:
+        /* hash as a float, see agtype_hash_scalar_value */
         tmp = DatumGetUInt64(DirectFunctionCall2(
-            hashint8extended, Int64GetDatum(scalar_val->val.int_value),
+            hashfloat8extended,
+            Float8GetDatum((float8)scalar_val->val.int_value),
             UInt64GetDatum(seed)));
         break;
     case AGTV_FLOAT:
