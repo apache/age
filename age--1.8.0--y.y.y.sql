@@ -111,3 +111,30 @@ $$;
 ALTER FUNCTION ag_catalog.agtype_string_match_starts_with(agtype, agtype) IMMUTABLE;
 
 ALTER FUNCTION ag_catalog.agtype_string_match_ends_with(agtype, agtype) IMMUTABLE;
+
+--
+-- Rebuild agtype hash indexes
+--
+-- Issue #2655: agtype integers now hash like floats of the same value, so
+-- values that compare equal, such as 1 and 1.0, get the same hash code. Hash
+-- indexes built with the old hash codes can miss rows, so rebuild them.
+
+DO $$
+DECLARE
+    idx regclass;
+BEGIN
+    FOR idx IN
+        SELECT DISTINCT i.indexrelid::regclass
+        FROM pg_catalog.pg_index i
+        JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
+        JOIN pg_catalog.pg_opclass opc ON opc.oid = ANY (i.indclass::oid[])
+        WHERE opc.opcnamespace = 'ag_catalog'::regnamespace
+          AND opc.opcname = 'agtype_ops_hash'
+          AND c.relkind = 'i'
+          AND (c.relpersistence <> 't'
+               OR c.relnamespace = pg_catalog.pg_my_temp_schema())
+    LOOP
+        EXECUTE pg_catalog.format('REINDEX INDEX %s', idx);
+    END LOOP;
+END
+$$;
