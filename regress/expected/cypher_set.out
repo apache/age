@@ -1318,6 +1318,13 @@ NOTICE:  graph "issue_2493_set" has been dropped
 (1 row)
 
 --
+-- SET and REMOVE on an empty list must raise an error
+--
+SELECT * FROM cypher('cypher_set', $$ WITH [] AS x SET x.a = 1 RETURN x $$) AS (x agtype);
+ERROR:  age SET clause can only update vertex and edges
+SELECT * FROM cypher('cypher_set', $$ WITH [] AS x REMOVE x.a RETURN x $$) AS (x agtype);
+ERROR:  age REMOVE clause can only update vertex and edges
+--
 -- Clean up
 --
 DROP TABLE tbl;

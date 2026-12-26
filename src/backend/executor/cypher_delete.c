@@ -284,7 +284,10 @@ static agtype_value *extract_entity(CustomScanState *node,
     original_entity = DATUM_GET_AGTYPE_P(scanTupleSlot->tts_values[entity_position - 1]);
     original_entity_value = get_ith_agtype_value_from_container(&original_entity->root, 0);
 
-    if (original_entity_value->type != AGTV_VERTEX && original_entity_value->type != AGTV_EDGE)
+    /* original_entity_value is NULL for an empty list */
+    if (original_entity_value == NULL ||
+        (original_entity_value->type != AGTV_VERTEX &&
+         original_entity_value->type != AGTV_EDGE))
         ereport(ERROR, (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
                 errmsg("DELETE clause can only delete vertices and edges")));
 

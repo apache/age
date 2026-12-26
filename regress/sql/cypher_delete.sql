@@ -303,6 +303,11 @@ SELECT id as "expected: 0 rows"              FROM setdelete._ag_label_edge;
 SELECT drop_graph('setdelete', true);
 
 --
+-- DELETE on an empty list must raise an error
+--
+SELECT * FROM cypher('cypher_delete', $$ WITH [] AS x DELETE x $$) AS (x agtype);
+
+--
 -- Clean up
 --
 DROP FUNCTION delete_test;
