@@ -223,7 +223,7 @@ static agtype_value *csv_value_to_agtype_value(char *csv_val)
     /* Handle NULL or empty input - return null agtype value */
     if (csv_val == NULL || csv_val[0] == '\0')
     {
-        res = palloc(sizeof(agtype_value));
+        res = palloc0(sizeof(agtype_value));
         res->type = AGTV_NULL;
         return res;
     }
@@ -310,7 +310,7 @@ agtype *create_agtype_from_list(char **header, char **fields, size_t fields_len,
             /* Handle empty field values */
             if (trimmed_value[0] == '\0')
             {
-                value_agtype = palloc(sizeof(agtype_value));
+                value_agtype = palloc0(sizeof(agtype_value));
                 value_agtype->type = AGTV_STRING;
                 value_agtype->val.string.len = 0;
                 value_agtype->val.string.val = pstrdup("");
@@ -385,7 +385,7 @@ agtype* create_agtype_from_list_i(char **header, char **fields,
             /* Handle empty field values */
             if (trimmed_value[0] == '\0')
             {
-                value_agtype = palloc(sizeof(agtype_value));
+                value_agtype = palloc0(sizeof(agtype_value));
                 value_agtype->type = AGTV_STRING;
                 value_agtype->val.string.len = 0;
                 value_agtype->val.string.val = pstrdup("");

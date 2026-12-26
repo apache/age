@@ -579,7 +579,7 @@ agtype_value *find_agtype_value_from_container(agtype_container *container,
         return NULL;
     }
 
-    result = palloc(sizeof(agtype_value));
+    result = palloc0(sizeof(agtype_value));
 
     if ((flags & AGT_FARRAY) && AGTYPE_CONTAINER_IS_ARRAY(container))
     {
@@ -673,7 +673,7 @@ agtype_value *get_ith_agtype_value_from_container(agtype_container *container,
     if (i >= nelements)
         return NULL;
 
-    result = palloc(sizeof(agtype_value));
+    result = palloc0(sizeof(agtype_value));
 
     fill_agtype_value(container, i, base_addr, get_agtype_offset(container, i),
                       result);
@@ -1340,7 +1340,7 @@ static agtype_value *push_agtype_value_scalar(agtype_parse_state **pstate,
  */
 static agtype_parse_state *push_state(agtype_parse_state **pstate)
 {
-    agtype_parse_state *ns = palloc(sizeof(agtype_parse_state));
+    agtype_parse_state *ns = palloc0(sizeof(agtype_parse_state));
 
     ns->next = *pstate;
     return ns;
