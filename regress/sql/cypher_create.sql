@@ -537,6 +537,47 @@ $$) as (copies agtype);
 SELECT drop_graph('issue_2493', true);
 
 --
+-- Issue 2506: a CREATE that uses a variable an OPTIONAL MATCH left NULL must
+-- raise an error instead of crashing
+--
+SELECT create_graph('issue_2506');
+SELECT * FROM cypher('issue_2506', $$
+    CREATE (:Node {name: 'A'})
+$$) as (a agtype);
+
+-- end vertex, start vertex and a vertex in the middle of the path
+SELECT * FROM cypher('issue_2506', $$
+    MATCH (a:Node) OPTIONAL MATCH (a)-[:LINK_TO]->(c)
+    CREATE (a)-[:LINK_TO]->(c)
+$$) as (a agtype);
+SELECT * FROM cypher('issue_2506', $$
+    MATCH (a:Node) OPTIONAL MATCH (a)-[:LINK_TO]->(c)
+    CREATE (c)-[:LINK_TO]->(a)
+$$) as (a agtype);
+SELECT * FROM cypher('issue_2506', $$
+    MATCH (a:Node) OPTIONAL MATCH (a)-[:LINK_TO]->(c)
+    CREATE p=(a)-[:LINK_TO]->(c)-[:LINK_TO]->(:Node) RETURN p
+$$) as (a agtype);
+
+-- nothing was created
+SELECT * FROM cypher('issue_2506', $$ MATCH (n) RETURN count(n) $$) as (vertices agtype);
+SELECT * FROM cypher('issue_2506', $$ MATCH ()-[e]->() RETURN count(e) $$) as (edges agtype);
+
+-- the same CREATE works once the OPTIONAL MATCH finds a vertex
+SELECT * FROM cypher('issue_2506', $$
+    MATCH (a:Node) CREATE (a)-[:LINK_TO]->(:Node {name: 'B'})
+$$) as (a agtype);
+SELECT * FROM cypher('issue_2506', $$
+    MATCH (a:Node {name: 'A'}) OPTIONAL MATCH (a)-[:LINK_TO]->(c)
+    CREATE (a)-[:ALSO]->(c)
+$$) as (a agtype);
+SELECT * FROM cypher('issue_2506', $$
+    MATCH (a)-[:ALSO]->(c) RETURN a.name, c.name
+$$) as (a agtype, c agtype);
+
+SELECT drop_graph('issue_2506', true);
+
+--
 -- Clean up
 --
 DROP TABLE simple_path;

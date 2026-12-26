@@ -584,6 +584,15 @@ static Datum create_vertex(cypher_create_custom_scan_state *css,
         ps = css->css.ss.ps.lefttree;
         scantuple = ps->ps_ExprContext->ecxt_scantuple;
 
+        /* check that the variable isn't NULL */
+        if (scantuple->tts_isnull[node->tuple_position - 1])
+        {
+            ereport(ERROR,
+                    (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+                     errmsg("Existing variable %s cannot be NULL in CREATE clause",
+                            node->variable_name)));
+        }
+
         /* get the vertex agtype in the scanTupleSlot */
         a = DATUM_GET_AGTYPE_P(scantuple->tts_values[node->tuple_position - 1]);
 
