@@ -599,7 +599,8 @@ static Datum create_vertex(cypher_create_custom_scan_state *css,
         /* Convert to an agtype value */
         v = get_ith_agtype_value_from_container(&a->root, 0);
 
-        if (v->type != AGTV_VERTEX)
+        /* v is NULL for an empty list */
+        if (v == NULL || v->type != AGTV_VERTEX)
         {
             ereport(ERROR,
                     (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),

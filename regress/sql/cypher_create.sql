@@ -559,6 +559,12 @@ SELECT * FROM cypher('issue_2506', $$
     CREATE p=(a)-[:LINK_TO]->(c)-[:LINK_TO]->(:Node) RETURN p
 $$) as (a agtype);
 
+-- an empty list is not a vertex either
+SELECT * FROM cypher('issue_2506', $$
+    MATCH (a:Node) WITH a, [] AS c
+    CREATE (a)-[:LINK_TO]->(c)
+$$) as (a agtype);
+
 -- nothing was created
 SELECT * FROM cypher('issue_2506', $$ MATCH (n) RETURN count(n) $$) as (vertices agtype);
 SELECT * FROM cypher('issue_2506', $$ MATCH ()-[e]->() RETURN count(e) $$) as (edges agtype);

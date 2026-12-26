@@ -592,6 +592,12 @@ $$) as (persisted agtype);
 SELECT drop_graph('issue_2493_set', true);
 
 --
+-- SET and REMOVE on an empty list must raise an error
+--
+SELECT * FROM cypher('cypher_set', $$ WITH [] AS x SET x.a = 1 RETURN x $$) AS (x agtype);
+SELECT * FROM cypher('cypher_set', $$ WITH [] AS x REMOVE x.a RETURN x $$) AS (x agtype);
+
+--
 -- Clean up
 --
 DROP TABLE tbl;

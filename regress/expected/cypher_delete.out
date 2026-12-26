@@ -828,6 +828,11 @@ NOTICE:  graph "setdelete" has been dropped
 (1 row)
 
 --
+-- DELETE on an empty list must raise an error
+--
+SELECT * FROM cypher('cypher_delete', $$ WITH [] AS x DELETE x $$) AS (x agtype);
+ERROR:  DELETE clause can only delete vertices and edges
+--
 -- Clean up
 --
 DROP FUNCTION delete_test;
