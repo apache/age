@@ -1156,6 +1156,80 @@ $$) AS (count agtype);
 SELECT * FROM cypher('merge_actions', $$ MATCH (n) DETACH DELETE n $$) AS (a agtype);
 
 --
+-- Issue 2630: ON MATCH SET / ON CREATE SET items that read the merged entity
+-- failed, because they were resolved against the vertex and edge types below
+-- the MERGE and not against the agtype values in its scan tuple.
+--
+SELECT create_graph('issue_2630');
+SELECT * FROM cypher('issue_2630', $$
+    CREATE (:T {id: 1, c: 5, name: 'a'})
+$$) AS (a agtype);
+
+-- MERGE is the only clause
+SELECT * FROM cypher('issue_2630', $$
+    MERGE (n:T {id: 1}) ON MATCH SET n.c = n.c + 1
+$$) AS (a agtype);
+SELECT * FROM cypher('issue_2630', $$
+    MERGE (n:T {id: 2}) ON CREATE SET n.copy = n.id
+$$) AS (a agtype);
+
+-- MERGE is the first clause, with a following clause
+SELECT * FROM cypher('issue_2630', $$
+    MERGE (n:T {id: 1}) ON MATCH SET n.c = n.c + 1, n.copy = n.name RETURN n
+$$) AS (n agtype);
+SELECT * FROM cypher('issue_2630', $$
+    MERGE (n:T {id: 3}) ON CREATE SET n.copy = n.id, n.label = label(n) RETURN n
+$$) AS (n agtype);
+
+-- Edge and path variables, on create and then on match
+SELECT * FROM cypher('issue_2630', $$
+    MERGE p = (a:P {id: 1})-[e:E {w: 3}]->(b:P {id: 2})
+    ON CREATE SET a.len = length(p), e.type = type(e), b.from = a.id
+    ON MATCH SET a.len = a.len + length(p), e.w2 = e.w, b.from = b.from + a.id
+    RETURN a, e, b
+$$) AS (a agtype, e agtype, b agtype);
+SELECT * FROM cypher('issue_2630', $$
+    MERGE p = (a:P {id: 1})-[e:E {w: 3}]->(b:P {id: 2})
+    ON CREATE SET a.len = length(p), e.type = type(e), b.from = a.id
+    ON MATCH SET a.len = a.len + length(p), e.w2 = e.w, b.from = b.from + a.id
+    RETURN a, e, b
+$$) AS (a agtype, e agtype, b agtype);
+
+-- MERGE has a previous clause, terminal and non-terminal
+SELECT * FROM cypher('issue_2630', $$
+    MATCH (m:T {id: 3}) MERGE (n:T {id: 1}) ON MATCH SET n.c = n.c + m.id
+$$) AS (a agtype);
+SELECT * FROM cypher('issue_2630', $$
+    UNWIND [1, 4] AS i
+    MERGE (n:T {id: i})
+    ON CREATE SET n.c = n.id
+    ON MATCH SET n.c = n.c + 1
+    RETURN n
+$$) AS (n agtype);
+
+-- Only the items of the action that applies are evaluated
+SELECT * FROM cypher('issue_2630', $$
+    MATCH (m:T {id: 3})
+    MERGE (n:T {id: 1})
+    ON CREATE SET n.bad = n.c / 0
+    ON MATCH SET n.ok = n.c
+    RETURN n
+$$) AS (n agtype);
+
+-- Variables of a previous clause that are not agtype below the MERGE
+SELECT * FROM cypher('issue_2630', $$
+    MATCH (m:T {id: 1})
+    WITH id(m) AS gid, m.id = 1 AS is_one
+    MERGE (n:T {id: 5})
+    ON CREATE SET n.gid = gid, n.is_one = is_one
+    RETURN n
+$$) AS (n agtype);
+
+SELECT * FROM cypher('issue_2630', $$
+    MATCH (n) RETURN n ORDER BY id(n)
+$$) AS (n agtype);
+
+--
 -- delete graphs
 --
 SELECT drop_graph('merge_actions', true);
@@ -1166,6 +1240,7 @@ SELECT drop_graph('issue_1691', true);
 SELECT drop_graph('issue_1709', true);
 SELECT drop_graph('issue_1446', true);
 SELECT drop_graph('issue_1954', true);
+SELECT drop_graph('issue_2630', true);
 
 --
 -- End
