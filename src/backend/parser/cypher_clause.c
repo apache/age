@@ -8293,21 +8293,70 @@ Query *cypher_parse_sub_analyze(Node *parseTree,
 }
 
 /*
- * Resolve prop_expr for each SET item by looking up its target entry.
- * The planner may strip SET expression target entries from the plan,
- * so we embed the Expr in the update item for direct evaluation.
+ * Make the types of the columns that ON MATCH SET / ON CREATE SET items can
+ * see match the types in the scan tuple that the items are evaluated against.
+ *
+ * That tuple is laid out like the MERGE query's targetList. The namespace item
+ * was built from the columns below it, before add_volatile_wrapper() turned
+ * the target entries into agtype. Without this, a reference to an entity
+ * resolves to a vertex or edge (and a reference to a previous clause's
+ * variable possibly to a boolean or graphid), but the executor finds an agtype
+ * in its place.
  */
 static void
-resolve_merge_set_exprs(List *set_items, List *targetList,
-                        const char *clause_name)
+set_merge_namespace_types(ParseState *pstate, List *targetList)
 {
+    ParseNamespaceItem *nsitem;
     ListCell *lc;
 
-    foreach(lc, set_items)
+    /* the only item is the MERGE path's subquery, or the lateral join */
+    Assert(list_length(pstate->p_namespace) == 1);
+    nsitem = linitial(pstate->p_namespace);
+
+    Assert(list_length(targetList) ==
+           list_length(nsitem->p_names->colnames));
+
+    foreach(lc, targetList)
+    {
+        TargetEntry *te = lfirst(lc);
+        ParseNamespaceColumn *column = &nsitem->p_nscolumns[te->resno - 1];
+
+        column->p_vartype = exprType((Node *)te->expr);
+        column->p_vartypmod = exprTypmod((Node *)te->expr);
+        column->p_varcollid = exprCollation((Node *)te->expr);
+    }
+}
+
+/*
+ * Transform the items of an ON MATCH SET or ON CREATE SET action.
+ *
+ * The executor evaluates the value of each item itself, once it knows whether
+ * the path was matched or created, so the expression is stored in the item's
+ * prop_expr. The target entries that transform_cypher_set_item_list() adds for
+ * the values are removed again. The planner would otherwise have the subplan
+ * compute them for every row, whichever action applies, and from columns that
+ * do not have the types set by set_merge_namespace_types().
+ */
+static cypher_update_information *
+transform_merge_set_item_list(cypher_parsestate *cpstate, List *set_item_list,
+                              Query *query, char *clause_name)
+{
+    ParseState *pstate = (ParseState *)cpstate;
+    cypher_update_information *info;
+    int num_targets = list_length(query->targetList);
+    int next_resno = pstate->p_next_resno;
+    ListCell *lc;
+
+    info = transform_cypher_set_item_list(cpstate, set_item_list, query);
+    info->clause_name = clause_name;
+    info->graph_name = cpstate->graph_name;
+
+    foreach(lc, info->set_items)
     {
         cypher_update_item *item = lfirst(lc);
-        TargetEntry *set_tle = get_tle_by_resno(targetList,
+        TargetEntry *set_tle = get_tle_by_resno(query->targetList,
                                                 item->prop_position);
+
         if (set_tle == NULL)
         {
             ereport(ERROR,
@@ -8315,8 +8364,15 @@ resolve_merge_set_exprs(List *set_items, List *targetList,
                      errmsg("%s target entry not found at position %d",
                             clause_name, item->prop_position)));
         }
+
         item->prop_expr = (Node *)set_tle->expr;
+        item->prop_position = InvalidAttrNumber;
     }
+
+    query->targetList = list_truncate(query->targetList, num_targets);
+    pstate->p_next_resno = next_resno;
+
+    return info;
 }
 
 /*
@@ -8431,30 +8487,23 @@ static Query *transform_cypher_merge(cypher_parsestate *cpstate,
     merge_information->graph_oid = cpstate->graph_oid;
     merge_information->path = merge_path;
 
+    /* the SET items are evaluated against the target entries built above */
+    set_merge_namespace_types(pstate, query->targetList);
+
     /* Transform ON MATCH SET items, if any */
     if (self->on_match != NIL)
     {
         merge_information->on_match_set_info =
-            transform_cypher_set_item_list(cpstate, self->on_match, query);
-        merge_information->on_match_set_info->clause_name = "MERGE ON MATCH SET";
-        merge_information->on_match_set_info->graph_name = cpstate->graph_name;
-
-        resolve_merge_set_exprs(
-            merge_information->on_match_set_info->set_items,
-            query->targetList, "ON MATCH SET");
+            transform_merge_set_item_list(cpstate, self->on_match, query,
+                                          "MERGE ON MATCH SET");
     }
 
     /* Transform ON CREATE SET items, if any */
     if (self->on_create != NIL)
     {
         merge_information->on_create_set_info =
-            transform_cypher_set_item_list(cpstate, self->on_create, query);
-        merge_information->on_create_set_info->clause_name = "MERGE ON CREATE SET";
-        merge_information->on_create_set_info->graph_name = cpstate->graph_name;
-
-        resolve_merge_set_exprs(
-            merge_information->on_create_set_info->set_items,
-            query->targetList, "ON CREATE SET");
+            transform_merge_set_item_list(cpstate, self->on_create, query,
+                                          "MERGE ON CREATE SET");
     }
 
     if (!clause->next)
