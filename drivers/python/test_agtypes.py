@@ -17,6 +17,7 @@ import json
 import math
 import unittest
 from decimal import Decimal
+from unittest.mock import patch
 
 import age
 
@@ -178,6 +179,14 @@ class TestAgtype(unittest.TestCase):
         self.assertEqual(vertex.id, 1125899906842627)
         self.assertEqual(vertex["name"], "test")
         self.assertEqual(vertex["metadata"]["level1"]["level2"]["level3"], "deep_value")
+
+    def test_nested_object_value_visited_once(self):
+        visitor = self.resultHandler.visitor
+        with patch.object(visitor, "visitIntegerValue", wraps=visitor.visitIntegerValue) as visit:
+            result = self.parse('{"properties": {"metadata": [{"count": 42}]}}')
+
+        self.assertEqual(result, {"properties": {"metadata": [{"count": 42}]}})
+        visit.assert_called_once()
 
     def test_vertex_empty_properties(self):
         """Parser should handle vertices with empty properties dict."""

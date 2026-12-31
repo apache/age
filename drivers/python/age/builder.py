@@ -182,7 +182,7 @@ class ResultVisitor(AgtypeVisitor):
 
     # Visit a parse tree produced by AgtypeParser#pair.
     def visitPair(self, ctx:AgtypeParser.PairContext):
-        self.visitChildren(ctx)
+        # visitObj visits the value once after validating the pair.
         strNode = ctx.STRING()
         agValNode = ctx.agValue()
         if strNode is None:
